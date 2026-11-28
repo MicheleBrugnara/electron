@@ -243,6 +243,7 @@ pub enum Message {
     FStop(String),
     RunBode,
     FftSteady(bool),
+    BodeImpedance(bool),
     SweepField(FieldChoice),
     SweepStart(String),
     SweepStop(String),
@@ -289,6 +290,8 @@ pub struct App {
     f_stop: String,
     bode: Option<Result<(Netlist, electron_sim::AcSweep), String>>,
     fft_steady: bool,
+    /// Vero se il pannello Bode mostra l'impedenza vista dal generatore.
+    bode_impedance: bool,
     sweep_field: usize,
     sweep_start: String,
     sweep_stop: String,
@@ -384,6 +387,7 @@ impl App {
             f_stop: "1M".into(),
             bode: None,
             fft_steady: true,
+            bode_impedance: false,
             sweep_field: 0,
             sweep_start: "0".into(),
             sweep_stop: "10".into(),
@@ -1272,6 +1276,7 @@ impl App {
             Message::FStop(v) => self.f_stop = v,
             Message::RunBode => self.run_bode(),
             Message::FftSteady(v) => self.fft_steady = v,
+            Message::BodeImpedance(v) => self.bode_impedance = v,
             Message::SweepField(choice) => {
                 self.sweep_field = choice.index;
                 self.suggest_sweep_range();
@@ -1759,9 +1764,10 @@ impl App {
                 .style(button::primary)
                 .on_press(Message::RunBode),
             space::horizontal(),
-            text("Uscita: le sonde (P). Linea continua = guadagno, tratteggiata = fase.")
-                .size(12)
-                .style(text::secondary),
+            checkbox(self.bode_impedance)
+                .label("Impedenza vista dal generatore")
+                .on_toggle(Message::BodeImpedance)
+                .text_size(12),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -1780,7 +1786,63 @@ impl App {
                     .into(),
             },
         };
-        if let Some(Ok((n, sweep))) = &self.bode {
+        if let (true, Some(Ok((_, sweep)))) = (self.bode_impedance, &self.bode) {
+            chart.x = sweep.frequencies.clone();
+            chart.y_unit = "Ω";
+            let mag: Vec<f64> = sweep
+                .input_impedance
+                .iter()
+                .map(|z| z.0.hypot(z.1))
+                .collect();
+            let phase: Vec<f64> = sweep
+                .input_impedance
+                .iter()
+                .map(|z| z.1.atan2(z.0).to_degrees())
+                .collect();
+            let finite = |m: &&f64| m.is_finite();
+            let extreme = |pick: fn(f64, f64) -> bool| {
+                let mut best: Option<(usize, f64)> = None;
+                for (i, &m) in mag.iter().enumerate().filter(|(_, m)| finite(m)) {
+                    if best.is_none_or(|(_, b)| pick(m, b)) {
+                        best = Some((i, m));
+                    }
+                }
+                best
+            };
+            let mut notes = Vec::new();
+            if let Some((i, m)) = extreme(|a, b| a < b) {
+                notes.push(format!(
+                    "|Z| minima {} a {}",
+                    format_si(m, "Ω"),
+                    format_si(sweep.frequencies[i], "Hz")
+                ));
+            }
+            if let Some((i, m)) = extreme(|a, b| a > b) {
+                notes.push(format!(
+                    "massima {} a {}",
+                    format_si(m, "Ω"),
+                    format_si(sweep.frequencies[i], "Hz")
+                ));
+            }
+            chart.header = notes.join(", ") + " · fase > 0: induttiva";
+            chart.series.push(plot::Series {
+                label: "|Z|".into(),
+                values: mag,
+                color: editor::CHANNEL_COLORS[0],
+                right_axis: false,
+                dashed: false,
+            });
+            chart.series.push(plot::Series {
+                label: "fase".into(),
+                values: phase,
+                color: Color {
+                    a: 0.75,
+                    ..editor::CHANNEL_COLORS[0]
+                },
+                right_axis: true,
+                dashed: true,
+            });
+        } else if let Some(Ok((n, sweep))) = &self.bode {
             chart.x = sweep.frequencies.clone();
             let mut notes = Vec::new();
             for (label, node, color) in self.probe_nodes(n) {
@@ -1958,9 +2020,27 @@ impl App {
             ),
             _ => (&[], Vec::new()),
         };
+        // Misure automatiche sulla seconda metà (a regime), come negli oscilloscopi veri.
+        let mut readings = row![].spacing(18);
+        for tr in &traces {
+            if let Some(m) = analysis::measure(time, &tr.values, 0.5) {
+                let channel = tr.label.split(' ').next().unwrap_or("");
+                readings = readings.push(
+                    text(format!(
+                        "{channel}: media {} · RMS {} · picco-picco {}",
+                        format_si(m.mean, "V"),
+                        format_si(m.rms, "V"),
+                        format_si(m.max - m.min, "V")
+                    ))
+                    .size(12)
+                    .font(iced::Font::MONOSPACE)
+                    .color(tr.color),
+                );
+            }
+        }
         let plot = canvas(scope::Scope { time, traces })
             .width(Length::Fill)
             .height(230);
-        column![controls, plot].spacing(6).into()
+        column![controls, plot, readings].spacing(6).into()
     }
 }

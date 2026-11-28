@@ -127,7 +127,13 @@ impl canvas::Program<Message> for Chart {
             ..text_color
         };
         // Testo monospazio a 13 px: circa 7,8 px per carattere; si va a capo a parole.
-        let columns = ((bounds.width - 20.0) / 7.8).max(20.0) as usize;
+        // La legenda occupa la destra della prima riga.
+        let legend: f32 = self
+            .series
+            .iter()
+            .map(|s| s.label.chars().count() as f32 * 7.0 + 14.0)
+            .sum();
+        let columns = ((bounds.width - 30.0 - legend) / 7.8).max(20.0) as usize;
         frame.fill_text(Text {
             content: wrap(
                 if self.x.len() < 2 || self.series.is_empty() {
@@ -224,7 +230,17 @@ impl canvas::Program<Message> for Chart {
                     .filter(|s| s.right_axis == right)
                     .flat_map(|s| s.values.iter().copied()),
             )
-            .map(|(lo, hi)| axis(lo, hi, 6.0))
+            .map(|(lo, hi)| {
+                // Una scala minima, così una curva piatta non sembra piena di sbalzi.
+                let unit = if right { self.y2_unit } else { self.y_unit };
+                let min_span = match unit {
+                    "dB" | "dBV" => 6.0,
+                    "°" => 30.0,
+                    _ => 0.0,
+                };
+                let grow = (min_span - (hi - lo)).max(0.0) / 2.0;
+                axis(lo - grow, hi + grow, 6.0)
+            })
         };
         let left = y_axis(false);
         let right = y_axis(true);
