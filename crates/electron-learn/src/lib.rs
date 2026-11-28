@@ -114,6 +114,21 @@ pub const SHEETS: &[Sheet] = &[
         title: "Generatori e massa",
         body: include_str!("../schede/generatori.md"),
     },
+    Sheet {
+        id: "bode",
+        title: "Diagramma di Bode",
+        body: include_str!("../schede/bode.md"),
+    },
+    Sheet {
+        id: "fft",
+        title: "Spettro e FFT",
+        body: include_str!("../schede/fft.md"),
+    },
+    Sheet {
+        id: "sweep",
+        title: "Sweep DC",
+        body: include_str!("../schede/sweep.md"),
+    },
 ];
 
 /// Cerca una scheda per identificatore.

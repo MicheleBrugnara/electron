@@ -170,6 +170,30 @@ pub fn draw(frame: &mut Frame, c: &Component, p: &Placement, color: Color, width
                     });
                     frame.stroke(&sq, stroke());
                 }
+                electron_core::Waveform::Triangle { .. } => {
+                    let c0 = p.point(0.0, 0.0);
+                    let u = p.unit;
+                    let tri = Path::new(|b| {
+                        b.move_to(Point::new(c0.x - 0.6 * u, c0.y + 0.3 * u));
+                        b.line_to(Point::new(c0.x - 0.3 * u, c0.y - 0.3 * u));
+                        b.line_to(Point::new(c0.x, c0.y + 0.3 * u));
+                        b.line_to(Point::new(c0.x + 0.3 * u, c0.y - 0.3 * u));
+                        b.line_to(Point::new(c0.x + 0.6 * u, c0.y + 0.3 * u));
+                    });
+                    frame.stroke(&tri, stroke());
+                }
+                electron_core::Waveform::Sawtooth { .. } => {
+                    let c0 = p.point(0.0, 0.0);
+                    let u = p.unit;
+                    let saw = Path::new(|b| {
+                        b.move_to(Point::new(c0.x - 0.6 * u, c0.y + 0.3 * u));
+                        b.line_to(Point::new(c0.x, c0.y - 0.3 * u));
+                        b.line_to(Point::new(c0.x, c0.y + 0.3 * u));
+                        b.line_to(Point::new(c0.x + 0.6 * u, c0.y - 0.3 * u));
+                        b.line_to(Point::new(c0.x + 0.6 * u, c0.y + 0.3 * u));
+                    });
+                    frame.stroke(&saw, stroke());
+                }
             }
         }
         ComponentKind::CurrentSource { .. } => {
