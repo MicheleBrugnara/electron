@@ -144,6 +144,16 @@ pub const SHEETS: &[Sheet] = &[
         title: "Il timer 555",
         body: include_str!("../schede/timer555.md"),
     },
+    Sheet {
+        id: "switching",
+        title: "Convertitori switching",
+        body: include_str!("../schede/switching.md"),
+    },
+    Sheet {
+        id: "rf",
+        title: "Risonanza e adattamento d'impedenza",
+        body: include_str!("../schede/rf.md"),
+    },
 ];
 
 /// Cerca una scheda per identificatore.

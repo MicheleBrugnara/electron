@@ -76,6 +76,27 @@ pub const EXAMPLES: &[Example] = &[
         t_step: "5u",
         probes: &[(15, 5), (27, 5)],
     },
+    Example {
+        title: "Convertitore buck 12 V → 5 V",
+        build: buck,
+        t_stop: "5m",
+        t_step: "0.5u",
+        probes: &[(12, 10), (22, 10)],
+    },
+    Example {
+        title: "Convertitore boost 5 V → 12 V",
+        build: boost,
+        t_stop: "10m",
+        t_step: "0.5u",
+        probes: &[(12, 4), (20, 4)],
+    },
+    Example {
+        title: "Adattamento a L a 10 MHz",
+        build: l_match,
+        t_stop: "2u",
+        t_step: "1n",
+        probes: &[(10, 4), (20, 4)],
+    },
 ];
 
 /// Un componente del catalogo, per sigla.
@@ -326,6 +347,132 @@ fn counter() -> Schematic {
         &mut s,
         &[(27, 7), (29, 7), (29, 2), (20, 2), (20, 5), (21, 5)],
     );
+    s
+}
+
+fn pwm(high: f64, duty: f64) -> ComponentKind {
+    ComponentKind::VoltageSource {
+        waveform: Waveform::Square {
+            low: 0.0,
+            high,
+            frequency: 50e3,
+            duty,
+        },
+    }
+}
+
+fn buck() -> Schematic {
+    use electron_core::catalog::{diodes, mosfets};
+    let mut s = Schematic::new();
+    source(&mut s, Waveform::Dc(12.0));
+    // MOSFET P in orizzontale: source (6, 4) verso l'alimentazione, drain (10, 4) sul nodo
+    // di commutazione, gate (8, 1) in alto. Conduce quando il gate è a 0 V.
+    s.add(part(mosfets(), "IRF9540N"), Point::new(8, 3), Rotation::R90);
+    wires(&mut s, &[(4, 4), (6, 4)]);
+    wires(&mut s, &[(10, 4), (12, 4)]);
+    // Comando PWM a 50 kHz sopra il MOSFET: gate basso per il 42% del periodo.
+    s.add(pwm(12.0, 0.58), Point::new(8, -3), Rotation::R270);
+    wires(&mut s, &[(8, -1), (8, 1)]);
+    s.add(ComponentKind::Ground, Point::new(12, -5), Rotation::R0);
+    wires(&mut s, &[(8, -5), (12, -5)]);
+    // Diodo di ricircolo dal nodo di commutazione verso massa.
+    s.add(part(diodes(), "SS34"), Point::new(12, 6), Rotation::R270);
+    wires(&mut s, &[(12, 8), (12, 12)]);
+    // Filtro LC e carico da 5 Ω (1 A).
+    s.add(
+        ComponentKind::Inductor { inductance: 100e-6 },
+        Point::new(16, 4),
+        Rotation::R0,
+    );
+    s.add(
+        ComponentKind::Capacitor {
+            capacitance: 100e-6,
+        },
+        Point::new(18, 8),
+        Rotation::R90,
+    );
+    s.add(r(5.0), Point::new(22, 8), Rotation::R90);
+    wires(&mut s, &[(12, 4), (14, 4)]);
+    wires(&mut s, &[(18, 4), (18, 6)]);
+    wires(&mut s, &[(18, 4), (22, 4), (22, 6)]);
+    wires(&mut s, &[(18, 10), (18, 12)]);
+    wires(&mut s, &[(22, 10), (22, 12)]);
+    wires(&mut s, &[(4, 12), (12, 12), (18, 12), (22, 12)]);
+    translate(&mut s, 0, 6);
+    s
+}
+
+fn boost() -> Schematic {
+    use electron_core::catalog::{diodes, mosfets};
+    let mut s = Schematic::new();
+    source(&mut s, Waveform::Dc(5.0));
+    s.add(
+        ComponentKind::Inductor { inductance: 100e-6 },
+        Point::new(8, 4),
+        Rotation::R0,
+    );
+    wires(&mut s, &[(4, 4), (6, 4)]);
+    wires(&mut s, &[(10, 4), (12, 4)]);
+    // MOSFET N verso massa: drain (12, 6), gate (9, 8), source (12, 10).
+    s.add(part(mosfets(), "IRLZ44N"), Point::new(11, 8), Rotation::R0);
+    wires(&mut s, &[(12, 4), (12, 6)]);
+    // Comando PWM 0–5 V a 50 kHz con duty 60%: Vout ≈ Vin / (1 − D).
+    s.add(pwm(5.0, 0.6), Point::new(7, 10), Rotation::R90);
+    wires(&mut s, &[(7, 8), (9, 8)]);
+    s.add(part(diodes(), "SS34"), Point::new(14, 4), Rotation::R0);
+    s.add(
+        ComponentKind::Capacitor {
+            capacitance: 100e-6,
+        },
+        Point::new(16, 8),
+        Rotation::R90,
+    );
+    s.add(r(50.0), Point::new(20, 8), Rotation::R90);
+    wires(&mut s, &[(16, 4), (16, 6)]);
+    wires(&mut s, &[(16, 4), (20, 4), (20, 6)]);
+    wires(&mut s, &[(12, 10), (12, 12)]);
+    wires(&mut s, &[(16, 10), (16, 12)]);
+    wires(&mut s, &[(20, 10), (20, 12)]);
+    wires(&mut s, &[(4, 12), (7, 12), (12, 12), (16, 12), (20, 12)]);
+    s
+}
+
+fn l_match() -> Schematic {
+    let mut s = Schematic::new();
+    // Generatore da 50 Ω (sinusoide a 10 MHz) e carico da 200 Ω, adattati da una rete a
+    // L: Q = √(200/50 − 1), L = Q·50/ω ≈ 1,38 µH, C = Q/(200·ω) ≈ 138 pF.
+    source(
+        &mut s,
+        Waveform::Sine {
+            offset: 0.0,
+            amplitude: 1.0,
+            frequency: 10e6,
+            phase_deg: 0.0,
+        },
+    );
+    s.add(r(50.0), Point::new(8, 4), Rotation::R0);
+    wires(&mut s, &[(4, 4), (6, 4)]);
+    s.add(
+        ComponentKind::Inductor {
+            inductance: 1.38e-6,
+        },
+        Point::new(14, 4),
+        Rotation::R0,
+    );
+    wires(&mut s, &[(10, 4), (12, 4)]);
+    s.add(
+        ComponentKind::Capacitor {
+            capacitance: 138e-12,
+        },
+        Point::new(16, 8),
+        Rotation::R90,
+    );
+    s.add(r(200.0), Point::new(20, 8), Rotation::R90);
+    wires(&mut s, &[(16, 4), (16, 6)]);
+    wires(&mut s, &[(16, 4), (20, 4), (20, 6)]);
+    wires(&mut s, &[(16, 10), (16, 12)]);
+    wires(&mut s, &[(20, 10), (20, 12)]);
+    wires(&mut s, &[(4, 12), (16, 12), (20, 12)]);
     s
 }
 

@@ -36,6 +36,9 @@ pub struct AcSweep {
     /// Per ogni frequenza, la tensione complessa (parte reale, parte immaginaria) di ogni
     /// nodo, con un segnale d'ingresso di 1 V (o 1 A) sul generatore scelto.
     pub node_voltages: Vec<Vec<(f64, f64)>>,
+    /// Per ogni frequenza, l'impedenza complessa (Ω) che il circuito presenta al
+    /// generatore d'ingresso (per le uscite digitali comprende la loro resistenza).
+    pub input_impedance: Vec<(f64, f64)>,
 }
 
 impl AcSweep {
@@ -154,6 +157,7 @@ pub fn ac_sweep(netlist: &Netlist, source: usize, params: &AcParams) -> Result<A
     let mut out = AcSweep {
         frequencies: Vec::with_capacity(count),
         node_voltages: Vec::with_capacity(count),
+        input_impedance: Vec::with_capacity(count),
     };
     for i in 0..count {
         let f = f_start * 10f64.powf(decades * i as f64 / (count - 1) as f64);
@@ -182,8 +186,30 @@ pub fn ac_sweep(netlist: &Netlist, source: usize, params: &AcParams) -> Result<A
                 None => (0.0, 0.0),
             })
             .collect();
+        let z = match layout.branch_of[source] {
+            // Con 1 V applicato, Z = −1 / I (la corrente di ramo entra dal +).
+            Some(k) => {
+                let (ir, ii) = (sol[k], sol[n + k]);
+                let d = ir * ir + ii * ii;
+                if d > 0.0 {
+                    (-ir / d, ii / d)
+                } else {
+                    (f64::INFINITY, 0.0)
+                }
+            }
+            // Con 1 A iniettato, Z = V(+) − V(−).
+            None => {
+                let v = |node: NodeId| match Layout::var(node) {
+                    Some(i) => (sol[i], sol[n + i]),
+                    None => (0.0, 0.0),
+                };
+                let (a, m) = (v(src.nodes[0]), v(src.nodes[1]));
+                (a.0 - m.0, a.1 - m.1)
+            }
+        };
         out.frequencies.push(f);
         out.node_voltages.push(volts);
+        out.input_impedance.push(z);
     }
     Ok(out)
 }

@@ -22,7 +22,12 @@ Applicazione desktop in Rust per macOS e Windows.
     rispetto al generatore scelto, con la banda a −3 dB;
   - **FFT** delle tracce dell'oscilloscopio, in dBV, con fondamentale, valore medio e THD;
   - **sweep DC**: fa variare un parametro del componente selezionato (in scala lineare
-    o logaritmica) e traccia la tensione delle sonde.
+    o logaritmica) e traccia la tensione delle sonde;
+  - misure automatiche sull'oscilloscopio (media, RMS, picco-picco a regime) e
+    **impedenza vista dal generatore** nel diagramma di Bode.
+- **Potenza e RF**: esempi di convertitore buck 12 V → 5 V e boost 5 V → 12 V con
+  componenti reali, e di rete di adattamento a L a 10 MHz, con le schede su convertitori
+  switching, risonanza e adattamento d'impedenza.
 - **Componenti reali** dal catalogo, con i parametri dei datasheet:
   - diodi 1N4148, 1N4007, 1N5408, 1N5819, SS34, LED;
   - Zener BZX55C3V3, 1N4733A, 1N4742A;

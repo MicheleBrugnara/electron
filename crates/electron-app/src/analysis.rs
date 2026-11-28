@@ -161,6 +161,41 @@ pub fn spectrum(time: &[f64], values: &[f64], from: f64) -> Option<Spectrum> {
     })
 }
 
+/// Misure di una traccia, pesate sul tempo (il passo del transitorio può variare).
+pub struct Measures {
+    pub mean: f64,
+    pub rms: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+/// Media, valore efficace, minimo e massimo di `values` dalla frazione `from` della
+/// durata in poi.
+pub fn measure(time: &[f64], values: &[f64], from: f64) -> Option<Measures> {
+    let (&t_first, &t_last) = (time.first()?, time.last()?);
+    let t0 = t_first + (t_last - t_first) * from.clamp(0.0, 0.99);
+    let start = time.iter().position(|&t| t >= t0)?;
+    let (mut area, mut square, mut span) = (0.0, 0.0, 0.0);
+    let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
+    for i in start..values.len() {
+        min = min.min(values[i]);
+        max = max.max(values[i]);
+        if i > start {
+            let dt = time[i] - time[i - 1];
+            let (a, b) = (values[i - 1], values[i]);
+            area += (a + b) / 2.0 * dt;
+            square += (a * a + a * b + b * b) / 3.0 * dt;
+            span += dt;
+        }
+    }
+    (span > 0.0).then(|| Measures {
+        mean: area / span,
+        rms: (square / span).sqrt(),
+        min,
+        max,
+    })
+}
+
 /// Risultato di uno sweep DC: per ogni valore del parametro, la tensione in ogni punto
 /// richiesto (NaN dove il circuito non ha soluzione).
 pub struct Sweep {
@@ -263,6 +298,18 @@ mod tests {
         // Con un periodo e mezzo la THD non si può misurare.
         let short = spectrum(&time, &values, 0.85).unwrap();
         assert!(short.thd().is_none());
+    }
+
+    #[test]
+    fn misure_di_una_sinusoide_con_continua() {
+        // 2 V di continua più 1 V di picco: media 2, RMS √(4 + 0,5), picco-picco 2.
+        let time: Vec<f64> = (0..=10_000).map(|i| i as f64 * 1e-6).collect();
+        let w = 2.0 * std::f64::consts::PI * 1e3;
+        let values: Vec<f64> = time.iter().map(|&t| 2.0 + (w * t).sin()).collect();
+        let m = measure(&time, &values, 0.0).unwrap();
+        assert!((m.mean - 2.0).abs() < 1e-3, "media {}", m.mean);
+        assert!((m.rms - 4.5f64.sqrt()).abs() < 1e-3, "RMS {}", m.rms);
+        assert!((m.max - m.min - 2.0).abs() < 1e-3);
     }
 
     #[test]

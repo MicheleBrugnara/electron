@@ -160,3 +160,54 @@ fn guadagno_dell_emettitore_comune() {
         "deve tagliare le basse frequenze"
     );
 }
+
+#[test]
+fn adattamento_a_l_da_50_a_200_ohm() {
+    // Rete a L passa-basso a 10 MHz: Q = √(200/50 − 1) = √3, L = Q·50/ω, C = Q/(200·ω).
+    let w = 2.0 * std::f64::consts::PI * 10e6;
+    let q = 3f64.sqrt();
+    let (l, cap) = (q * 50.0 / w, q / (200.0 * w));
+    // Senza la resistenza del generatore: l'ingresso deve valere 50 Ω.
+    let n = netlist(
+        3,
+        vec![
+            (vdc(0.0), vec![1, 0]),
+            (ComponentKind::Inductor { inductance: l }, vec![1, 2]),
+            (c(cap), vec![2, 0]),
+            (r(200.0), vec![2, 0]),
+        ],
+    );
+    let params = AcParams {
+        f_start: 1e6,
+        f_stop: 100e6,
+        points_per_decade: 200,
+    };
+    let s = ac_sweep(&n, 0, &params).unwrap();
+    let i = s
+        .frequencies
+        .iter()
+        .enumerate()
+        .min_by(|a, b| (a.1 - 10e6).abs().total_cmp(&(b.1 - 10e6).abs()))
+        .unwrap()
+        .0;
+    let (zr, zi) = s.input_impedance[i];
+    assert!(
+        (zr - 50.0).abs() < 2.0 && zi.abs() < 4.0,
+        "Zin = {zr} + j{zi}"
+    );
+    // Con 50 Ω di generatore il carico riceve tutta la potenza disponibile: 1 V di
+    // ampiezza su 200 Ω, cioè 0 dB rispetto alla sorgente da 1 V.
+    let n = netlist(
+        4,
+        vec![
+            (vdc(0.0), vec![1, 0]),
+            (r(50.0), vec![1, 3]),
+            (ComponentKind::Inductor { inductance: l }, vec![3, 2]),
+            (c(cap), vec![2, 0]),
+            (r(200.0), vec![2, 0]),
+        ],
+    );
+    let s = ac_sweep(&n, 0, &params).unwrap();
+    let (db, _) = at(&s, 2, 10e6);
+    assert!(db.abs() < 0.1, "{db} dB");
+}
