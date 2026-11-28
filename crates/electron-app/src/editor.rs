@@ -90,6 +90,9 @@ pub fn component_at(components: &[Component], x: f32, y: f32) -> Option<&Compone
                 ComponentKind::Regulator { .. } | ComponentKind::GateDriver { .. } => {
                     (-2.6, 2.6, -1.6, 1.8)
                 }
+                ComponentKind::LogicGate { .. } => (-2.6, 2.6, -1.8, 1.8),
+                ComponentKind::FlipFlop { .. } => (-2.6, 2.6, -2.2, 2.2),
+                ComponentKind::Timer { .. } => (-3.4, 3.4, -3.4, 3.4),
                 _ => (-1.6, 1.6, -1.1, 1.1),
             };
             (x0..=x1).contains(&lx) && (y0..=y1).contains(&ly)

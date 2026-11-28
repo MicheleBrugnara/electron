@@ -47,8 +47,16 @@ impl Layout {
                 | ComponentKind::Inductor { .. }
                 | ComponentKind::Regulator { .. }
                 | ComponentKind::LogicOutput { .. }
-                | ComponentKind::GateDriver { .. } => {
+                | ComponentKind::GateDriver { .. }
+                | ComponentKind::LogicGate { .. }
+                | ComponentKind::Timer { .. } => {
                     branch_of.push(take());
+                    internal_of.push(None);
+                }
+                // Due rami consecutivi: Q e Q̄.
+                ComponentKind::FlipFlop { .. } => {
+                    branch_of.push(take());
+                    take();
                     internal_of.push(None);
                 }
                 ComponentKind::OpAmp { .. } => {

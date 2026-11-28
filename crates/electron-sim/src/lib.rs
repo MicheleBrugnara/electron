@@ -186,7 +186,7 @@ pub fn transient(netlist: &Netlist, params: &TransientParams) -> Result<Transien
     let (mut x, _) = dc_solution(netlist, &layout)?;
     let dc = Mode::Dc { source_scale: 1.0 };
     let currents0 = engine::terminal_currents(netlist, &layout, &x, dc);
-    let mut state = engine::reactive_state(netlist, &layout, &x, &currents0);
+    let mut state = engine::reactive_state(netlist, &layout, &x, &currents0, None);
 
     // Istanti in cui un ingresso cambia bruscamente.
     let mut breakpoints: Vec<f64> = netlist
@@ -257,7 +257,7 @@ pub fn transient(netlist: &Netlist, params: &TransientParams) -> Result<Transien
             previous: &state,
         };
         let currents = engine::terminal_currents(netlist, &layout, &x_new, mode);
-        state = engine::reactive_state(netlist, &layout, &x_new, &currents);
+        state = engine::reactive_state(netlist, &layout, &x_new, &currents, Some(&state));
         t += h_used;
         x = x_new;
         out.time.push(t);

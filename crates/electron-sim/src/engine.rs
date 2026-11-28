@@ -2,7 +2,8 @@
 //! Newton-Raphson quando ci sono componenti non lineari.
 
 use electron_core::{
-    BjtModel, ComponentKind, DiodeModel, DriverModel, Element, Netlist, OpAmpModel, RegulatorModel,
+    BjtModel, ComponentKind, DiodeModel, DriverModel, Element, GateFunction, LogicFamily, Netlist,
+    OpAmpModel, RegulatorModel, GROUND,
 };
 
 use crate::devices;
@@ -249,6 +250,22 @@ pub fn validate(netlist: &Netlist) -> Result<(), SimError> {
             {
                 return bad("l'alimentazione del driver deve essere positiva")
             }
+            ComponentKind::LogicGate { model, .. } | ComponentKind::FlipFlop { model }
+                if !(model.supply > 0.0
+                    && model.output_resistance >= 0.0
+                    && model.hysteresis >= 0.0) =>
+            {
+                return bad("l'alimentazione deve essere positiva e la resistenza non negativa")
+            }
+            ComponentKind::Timer { model }
+                if !(model.discharge_resistance > 0.0
+                    && model.divider_resistance > 0.0
+                    && model.output_resistance >= 0.0
+                    && model.high_drop >= 0.0
+                    && model.quiescent_current >= 0.0) =>
+            {
+                return bad("le resistenze di scarica e del partitore devono essere positive")
+            }
             ComponentKind::Bjt { model }
                 if !(model.saturation_current > 0.0
                     && model.beta_forward > 0.0
@@ -290,7 +307,33 @@ fn is_nonlinear(e: &Element) -> bool {
             | ComponentKind::OpAmp { .. }
             | ComponentKind::Regulator { .. }
             | ComponentKind::GateDriver { .. }
+            | ComponentKind::LogicGate { .. }
     )
+}
+
+/// Soglia d'ingresso di una porta. Ogni elemento ha una soglia leggermente diversa
+/// (±2%), come nei componenti veri: così un latch fatto di porte, partito da uno stato
+/// simmetrico, sceglie comunque da che parte cadere invece di oscillare.
+fn gate_threshold(m: &LogicFamily, idx: usize) -> f64 {
+    let spread = ((idx * 7) % 5) as f64 - 2.0;
+    m.threshold * (1.0 + 0.01 * spread)
+}
+
+/// Livello logico "sfumato" (0..1) di un ingresso e la sua derivata, usato solo per il
+/// punto di lavoro: la transizione è larga il 2% dell'alimentazione.
+fn soft_level(m: &LogicFamily, threshold: f64, v: f64) -> (f64, f64) {
+    let w = 0.02 * m.supply;
+    let s = 1.0 / (1.0 + (-(v - threshold) / w).exp());
+    (s, s * (1.0 - s) / w)
+}
+
+/// Stato logico registrato di una porta, di un flip-flop o di un timer, cioè il livello
+/// deciso all'ultimo passo accettato. Prima del transitorio è 0.
+fn logic_state(mode: Mode, idx: usize) -> Option<ReactiveState> {
+    match mode {
+        Mode::Step { previous, .. } => Some(previous[idx]),
+        Mode::Dc { .. } => None,
+    }
 }
 
 /// Costante di tempo del polo dominante dell'op-amp: τ = A0 / (2π·GBW).
@@ -646,6 +689,83 @@ pub(crate) fn assemble(
                 st.add(Some(k), Layout::var(vin), -df);
                 st.add(Some(k), Layout::var(gnd), df);
             }
+            ComponentKind::LogicGate { model, function } => {
+                let n_in = function.inputs();
+                let out = e.nodes[n_in];
+                let k = layout.branch_of[idx].expect("ramo della porta");
+                match logic_state(mode, idx) {
+                    // Nel tempo l'uscita è il livello deciso al passo precedente: ogni
+                    // porta ritarda di un passo, come il suo ritardo di propagazione.
+                    Some(state) => st.branch(
+                        k,
+                        out,
+                        GROUND,
+                        model.output_resistance,
+                        model.supply * state.voltage,
+                    ),
+                    // Nel punto di lavoro la funzione logica è "sfumata" e linearizzata.
+                    None => {
+                        let th = gate_threshold(model, idx);
+                        let mut lv = [(0.0, 0.0); 2];
+                        let mut v = [0.0; 2];
+                        for i in 0..n_in {
+                            // La transizione è ripida: Newton si muove al massimo di
+                            // 4 larghezze per iterazione, per non saltarla avanti e indietro.
+                            let raw = Layout::voltage(x, e.nodes[i]);
+                            v[i] = if iteration == 1 {
+                                raw
+                            } else {
+                                let step = 0.08 * model.supply;
+                                let old = junction[idx][i];
+                                note(&mut limited, raw, old + (raw - old).clamp(-step, step))
+                            };
+                            junction[idx][i] = v[i];
+                            lv[i] = soft_level(model, th, v[i]);
+                        }
+                        let (a, b) = (lv[0].0, lv[1].0);
+                        let g = function.eval(a, b);
+                        // La funzione è lineare in ciascun ingresso: derivate esatte.
+                        let dga = function.eval(1.0, b) - function.eval(0.0, b);
+                        let dgb = function.eval(a, 1.0) - function.eval(a, 0.0);
+                        let df = [model.supply * dga * lv[0].1, model.supply * dgb * lv[1].1];
+                        let mut e0 = model.supply * g;
+                        for i in 0..n_in {
+                            e0 -= df[i] * v[i];
+                            st.add(Some(k), Layout::var(e.nodes[i]), -df[i]);
+                        }
+                        st.branch(k, out, GROUND, model.output_resistance, e0);
+                    }
+                }
+            }
+            ComponentKind::FlipFlop { model } => {
+                let k = layout.branch_of[idx].expect("rami del flip-flop");
+                let q = logic_state(mode, idx).map_or(0.0, |s| s.voltage);
+                let r = model.output_resistance;
+                st.branch(k, e.nodes[2], GROUND, r, model.supply * q);
+                st.branch(k + 1, e.nodes[3], GROUND, r, model.supply * (1.0 - q));
+            }
+            ComponentKind::Timer { model } => {
+                let [vcc, gnd, _trig, _thr, dis, out] = std::array::from_fn(|i| e.nodes[i]);
+                let k = layout.branch_of[idx].expect("ramo del 555");
+                let q = logic_state(mode, idx).map_or(0.0, |s| s.voltage);
+                // Partitore interno e consumo.
+                st.conductance(vcc, gnd, 1.0 / model.divider_resistance);
+                st.current(vcc, gnd, model.quiescent_current);
+                // Uscita: V(out) = q·(V(vcc) − drop) + (1 − q)·V(gnd), con Rout in serie. La
+                // corrente arriva dall'alimentazione quando è alta, va a massa quando è bassa.
+                let ret = if q > 0.5 { vcc } else { gnd };
+                st.add(Layout::var(out), Some(k), 1.0);
+                st.add(Layout::var(ret), Some(k), -1.0);
+                st.add(Some(k), Layout::var(out), 1.0);
+                st.add(Some(k), Layout::var(vcc), -q);
+                st.add(Some(k), Layout::var(gnd), -(1.0 - q));
+                st.a.add(k, k, -model.output_resistance);
+                st.b[k] -= q * model.high_drop;
+                // Transistor di scarica: conduce quando l'uscita è bassa.
+                if q < 0.5 {
+                    st.conductance(dis, gnd, 1.0 / model.discharge_resistance);
+                }
+            }
         }
     }
     (st, limited)
@@ -724,6 +844,36 @@ pub fn terminal_currents(
                     let i = x[layout.branch_of[idx].expect("ramo")];
                     vec![0.0, i, -i]
                 }
+                ComponentKind::LogicGate { function, .. } => {
+                    let mut c = vec![0.0; function.inputs()];
+                    c.push(x[layout.branch_of[idx].expect("ramo")]);
+                    c
+                }
+                ComponentKind::FlipFlop { .. } => {
+                    let k = layout.branch_of[idx].expect("ramo");
+                    vec![0.0, 0.0, x[k], x[k + 1]]
+                }
+                ComponentKind::Timer { model } => {
+                    let q = logic_state(mode, idx).map_or(0.0, |s| s.voltage);
+                    let [vcc, gnd, _, _, vdis, _] = pin_voltages::<6>(x, e);
+                    let i_out = x[layout.branch_of[idx].expect("ramo")];
+                    let i_internal =
+                        (vcc - gnd) / model.divider_resistance + model.quiescent_current;
+                    let i_dis = if q < 0.5 {
+                        (vdis - gnd) / model.discharge_resistance
+                    } else {
+                        0.0
+                    };
+                    let (from_vcc, to_gnd) = if q > 0.5 { (i_out, 0.0) } else { (0.0, i_out) };
+                    vec![
+                        i_internal - from_vcc,
+                        -i_internal - to_gnd - i_dis,
+                        0.0,
+                        0.0,
+                        i_dis,
+                        i_out,
+                    ]
+                }
             }
         })
         .collect()
@@ -731,17 +881,85 @@ pub fn terminal_currents(
 
 /// Stato dei componenti con memoria (condensatori, induttori, polo dell'op-amp) dopo un
 /// passo, da usare come "passo precedente" nel passo successivo.
+///
+/// Per porte, flip-flop e timer è invece lo stato logico deciso guardando gli ingressi in
+/// questo istante (`previous` è lo stato al passo prima, `None` all'inizio):
+/// - porta: `voltage` = uscita (0 o 1); nel trigger di Schmitt `current` = ingresso dopo
+///   l'isteresi;
+/// - flip-flop: `voltage` = Q, `current` = livello del clock, per riconoscere il fronte;
+/// - timer: `voltage` = stato del latch interno (1 = uscita alta).
 pub fn reactive_state(
     netlist: &Netlist,
     layout: &Layout,
     x: &[f64],
     currents: &[Vec<f64>],
+    previous: Option<&[ReactiveState]>,
 ) -> Vec<ReactiveState> {
+    let level = |v: f64, th: f64| if v > th { 1.0 } else { 0.0 };
     netlist
         .elements
         .iter()
         .enumerate()
         .map(|(idx, e)| match &e.kind {
+            ComponentKind::LogicGate { model, function } => {
+                let v = |i: usize| Layout::voltage(x, e.nodes[i]);
+                if *function == GateFunction::SchmittNot {
+                    let half = model.hysteresis / 2.0;
+                    let vin = v(0);
+                    let input = if vin > model.threshold + half {
+                        1.0
+                    } else if vin < model.threshold - half {
+                        0.0
+                    } else {
+                        previous.map_or(level(vin, model.threshold), |p| p[idx].current)
+                    };
+                    ReactiveState {
+                        voltage: 1.0 - input,
+                        current: input,
+                    }
+                } else {
+                    let th = gate_threshold(model, idx);
+                    let a = level(v(0), th);
+                    let b = if function.inputs() > 1 {
+                        level(v(1), th)
+                    } else {
+                        0.0
+                    };
+                    ReactiveState {
+                        voltage: function.eval(a, b),
+                        current: 0.0,
+                    }
+                }
+            }
+            ComponentKind::FlipFlop { model } => {
+                let d = level(Layout::voltage(x, e.nodes[0]), model.threshold);
+                let clk = level(Layout::voltage(x, e.nodes[1]), model.threshold);
+                let q = match previous {
+                    Some(p) if p[idx].current < 0.5 && clk > 0.5 => d,
+                    Some(p) => p[idx].voltage,
+                    None => 0.0,
+                };
+                ReactiveState {
+                    voltage: q,
+                    current: clk,
+                }
+            }
+            ComponentKind::Timer { .. } => {
+                let [vcc, gnd, trig, thr, _, _] = pin_voltages::<6>(x, e);
+                let span = vcc - gnd;
+                // Il trigger ha la precedenza sulla soglia, come nel 555 vero.
+                let q = if trig < gnd + span / 3.0 {
+                    1.0
+                } else if thr > gnd + 2.0 * span / 3.0 {
+                    0.0
+                } else {
+                    previous.map_or(0.0, |p| p[idx].voltage)
+                };
+                ReactiveState {
+                    voltage: q,
+                    current: 0.0,
+                }
+            }
             ComponentKind::OpAmp { model } => {
                 let y = x[layout.internal_of[idx].expect("variabile interna")];
                 let vd = Layout::voltage(x, e.nodes[0]) - Layout::voltage(x, e.nodes[1]);

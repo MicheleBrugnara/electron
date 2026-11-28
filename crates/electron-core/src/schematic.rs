@@ -97,6 +97,30 @@ impl Component {
             ComponentKind::GateDriver { .. } => {
                 &[Point::new(-3, 0), Point::new(3, 0), Point::new(0, 2)]
             }
+            ComponentKind::LogicGate { function, .. } if function.inputs() == 1 => {
+                &[Point::new(-3, 0), Point::new(3, 0)]
+            }
+            // Ingressi A e B a sinistra, uscita a destra.
+            ComponentKind::LogicGate { .. } => {
+                &[Point::new(-3, -1), Point::new(-3, 1), Point::new(3, 0)]
+            }
+            // D e CLK a sinistra, Q e Q̄ a destra.
+            ComponentKind::FlipFlop { .. } => &[
+                Point::new(-3, -1),
+                Point::new(-3, 1),
+                Point::new(3, -1),
+                Point::new(3, 1),
+            ],
+            // VCC in alto, GND in basso, a sinistra DIS, THR e TRIG dall'alto in basso
+            // (così l'astabile si disegna senza incroci), OUT a destra.
+            ComponentKind::Timer { .. } => &[
+                Point::new(0, -4),
+                Point::new(0, 4),
+                Point::new(-4, 2),
+                Point::new(-4, 0),
+                Point::new(-4, -2),
+                Point::new(4, 0),
+            ],
             _ => &[Point::new(-HALF_LENGTH, 0), Point::new(HALF_LENGTH, 0)],
         };
         offsets

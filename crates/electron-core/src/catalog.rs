@@ -6,8 +6,8 @@
 //! e capire, non per una verifica di precisione.
 
 use crate::component::{
-    BjtModel, BjtPolarity, ComponentKind, Darlington, DiodeModel, DriverModel, LogicModel,
-    MosChannel, MosfetModel, OpAmpModel, RegulatorModel,
+    BjtModel, BjtPolarity, ComponentKind, Darlington, DiodeModel, DriverModel, GateFunction,
+    LogicFamily, LogicModel, MosChannel, MosfetModel, OpAmpModel, RegulatorModel, TimerModel,
 };
 
 /// Serie E12 (tolleranza 10%): mantisse per una decade.
@@ -584,6 +584,157 @@ pub fn gate_drivers() -> Vec<Part> {
     ]
 }
 
+/// Famiglia 74HC a 5 V: soglia a metà alimentazione, circa 50 Ω d'uscita (4 mA con
+/// 0,2 V di caduta).
+pub const HC_5V: LogicFamily = LogicFamily {
+    supply: 5.0,
+    threshold: 2.5,
+    hysteresis: 0.0,
+    output_resistance: 50.0,
+};
+
+/// Famiglia 74LVC a 3,3 V: uscite robuste (24 mA), circa 15 Ω.
+pub const LVC_3V3: LogicFamily = LogicFamily {
+    supply: 3.3,
+    threshold: 1.65,
+    hysteresis: 0.0,
+    output_resistance: 15.0,
+};
+
+/// Le porte logiche disponibili nel catalogo.
+pub fn logic_gates() -> Vec<Part> {
+    let gate = |code, description, model: LogicFamily, function| Part {
+        code,
+        description,
+        kind: ComponentKind::LogicGate { model, function },
+    };
+    let schmitt = |base: LogicFamily, center, hysteresis| LogicFamily {
+        threshold: center,
+        hysteresis,
+        ..base
+    };
+    use GateFunction::*;
+    vec![
+        gate(
+            "74HC00",
+            "Quattro porte NAND a 2 ingressi, CMOS a 5 V",
+            HC_5V,
+            Nand,
+        ),
+        gate(
+            "74HC02",
+            "Quattro porte NOR a 2 ingressi, CMOS a 5 V",
+            HC_5V,
+            Nor,
+        ),
+        gate("74HC04", "Sei invertitori, CMOS a 5 V", HC_5V, Not),
+        gate(
+            "74HC08",
+            "Quattro porte AND a 2 ingressi, CMOS a 5 V",
+            HC_5V,
+            And,
+        ),
+        gate(
+            "74HC32",
+            "Quattro porte OR a 2 ingressi, CMOS a 5 V",
+            HC_5V,
+            Or,
+        ),
+        gate(
+            "74HC86",
+            "Quattro porte XOR a 2 ingressi, CMOS a 5 V",
+            HC_5V,
+            Xor,
+        ),
+        gate(
+            "74HC14",
+            "Sei invertitori con trigger di Schmitt, CMOS a 5 V (soglie tipiche 2,6 V e 1,6 V)",
+            schmitt(HC_5V, 2.1, 1.0),
+            SchmittNot,
+        ),
+        gate(
+            "74LVC1G00",
+            "Porta NAND singola a 3,3 V, 24 mA d'uscita",
+            LVC_3V3,
+            Nand,
+        ),
+        gate(
+            "74LVC1G04",
+            "Invertitore singolo a 3,3 V, 24 mA d'uscita",
+            LVC_3V3,
+            Not,
+        ),
+        gate(
+            "74LVC1G08",
+            "Porta AND singola a 3,3 V, 24 mA d'uscita",
+            LVC_3V3,
+            And,
+        ),
+        gate(
+            "74LVC1G32",
+            "Porta OR singola a 3,3 V, 24 mA d'uscita",
+            LVC_3V3,
+            Or,
+        ),
+        gate(
+            "74LVC1G14",
+            "Invertitore singolo con trigger di Schmitt a 3,3 V (soglie tipiche 1,8 V e 1,1 V)",
+            schmitt(LVC_3V3, 1.45, 0.7),
+            SchmittNot,
+        ),
+    ]
+}
+
+/// I flip-flop disponibili nel catalogo.
+pub fn flip_flops() -> Vec<Part> {
+    vec![
+        Part {
+            code: "74HC74",
+            description: "Doppio flip-flop D sul fronte di salita, CMOS a 5 V",
+            kind: ComponentKind::FlipFlop { model: HC_5V },
+        },
+        Part {
+            code: "74LVC1G79",
+            description: "Flip-flop D singolo sul fronte di salita a 3,3 V",
+            kind: ComponentKind::FlipFlop { model: LVC_3V3 },
+        },
+    ]
+}
+
+/// I timer 555 disponibili nel catalogo.
+pub fn timers() -> Vec<Part> {
+    vec![
+        Part {
+            code: "NE555",
+            description: "Il timer bipolare classico, da 4,5 a 16 V: uscita fino a 200 mA, \
+                          livello alto circa 1,7 V sotto l'alimentazione, 3 mA di consumo",
+            kind: ComponentKind::Timer {
+                model: TimerModel {
+                    high_drop: 1.7,
+                    output_resistance: 10.0,
+                    discharge_resistance: 15.0,
+                    quiescent_current: 3e-3,
+                    divider_resistance: 15e3,
+                },
+            },
+        },
+        Part {
+            code: "TLC555",
+            description: "Versione CMOS del 555, da 2 a 15 V: uscita quasi rail-to-rail e \
+                          appena 170 µA di consumo, adatta alle batterie",
+            kind: ComponentKind::Timer {
+                model: TimerModel {
+                    high_drop: 0.0,
+                    output_resistance: 60.0,
+                    discharge_resistance: 30.0,
+                    quiescent_current: 170e-6,
+                    divider_resistance: 300e3,
+                },
+            },
+        },
+    ]
+}
+
 /// Cerca nel catalogo la sigla di un componente, confrontandone i parametri.
 pub fn code_of(kind: &ComponentKind) -> Option<&'static str> {
     let list = match kind {
@@ -593,6 +744,9 @@ pub fn code_of(kind: &ComponentKind) -> Option<&'static str> {
         ComponentKind::OpAmp { .. } => opamps(),
         ComponentKind::Regulator { .. } => regulators(),
         ComponentKind::GateDriver { .. } => gate_drivers(),
+        ComponentKind::LogicGate { .. } => logic_gates(),
+        ComponentKind::FlipFlop { .. } => flip_flops(),
+        ComponentKind::Timer { .. } => timers(),
         // Per le uscite digitali conta il modello, non la frequenza o il duty cycle.
         ComponentKind::LogicOutput { model, .. } => return logic_outputs()
             .into_iter()
@@ -617,6 +771,9 @@ mod tests {
             .chain(regulators())
             .chain(logic_outputs())
             .chain(gate_drivers())
+            .chain(logic_gates())
+            .chain(flip_flops())
+            .chain(timers())
         {
             assert_eq!(code_of(&p.kind), Some(p.code));
         }

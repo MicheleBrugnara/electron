@@ -299,6 +299,87 @@ pub struct DriverModel {
     pub inverting: bool,
 }
 
+/// Famiglia logica di porte e flip-flop (74HC, 74LVC...). L'alimentazione è un parametro
+/// e non un terminale, come per gli op-amp: le uscite sono riferite alla massa.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LogicFamily {
+    /// Tensione d'alimentazione, cioè il livello alto (V).
+    pub supply: f64,
+    /// Soglia d'ingresso (V): sopra è 1, sotto è 0. Nei trigger di Schmitt è il centro
+    /// tra le due soglie.
+    pub threshold: f64,
+    /// Isteresi dei trigger di Schmitt (V): le soglie sono `threshold ± hysteresis/2`.
+    #[serde(default)]
+    pub hysteresis: f64,
+    /// Resistenza d'uscita (Ω), dalle curve VOH/VOL del datasheet.
+    pub output_resistance: f64,
+}
+
+/// La funzione logica di una porta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GateFunction {
+    Not,
+    /// Invertitore con trigger di Schmitt (74HC14).
+    SchmittNot,
+    And,
+    Nand,
+    Or,
+    Nor,
+    Xor,
+}
+
+impl GateFunction {
+    /// Numero di ingressi.
+    pub fn inputs(self) -> usize {
+        match self {
+            GateFunction::Not | GateFunction::SchmittNot => 1,
+            _ => 2,
+        }
+    }
+
+    /// Uscita (0..1) per ingressi a e b tra 0 e 1. Con valori intermedi dà una
+    /// versione "sfumata" della funzione, usata per il punto di lavoro.
+    pub fn eval(self, a: f64, b: f64) -> f64 {
+        match self {
+            GateFunction::Not | GateFunction::SchmittNot => 1.0 - a,
+            GateFunction::And => a * b,
+            GateFunction::Nand => 1.0 - a * b,
+            GateFunction::Or => a + b - a * b,
+            GateFunction::Nor => 1.0 - (a + b - a * b),
+            GateFunction::Xor => a + b - 2.0 * a * b,
+        }
+    }
+
+    /// Nome in italiano.
+    pub fn name(self) -> &'static str {
+        match self {
+            GateFunction::Not => "Porta NOT",
+            GateFunction::SchmittNot => "NOT con trigger di Schmitt",
+            GateFunction::And => "Porta AND",
+            GateFunction::Nand => "Porta NAND",
+            GateFunction::Or => "Porta OR",
+            GateFunction::Nor => "Porta NOR",
+            GateFunction::Xor => "Porta XOR",
+        }
+    }
+}
+
+/// Timer 555 (NE555 bipolare, TLC555 CMOS). Il reset è collegato all'alimentazione e il
+/// piedino CTRL è lasciato libero, con il partitore interno a 1/3 e 2/3.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TimerModel {
+    /// Caduta del livello alto d'uscita rispetto all'alimentazione (V).
+    pub high_drop: f64,
+    /// Resistenza d'uscita (Ω).
+    pub output_resistance: f64,
+    /// Resistenza del transistor di scarica quando conduce (Ω).
+    pub discharge_resistance: f64,
+    /// Corrente assorbita dal circuito interno (A).
+    pub quiescent_current: f64,
+    /// Resistenza totale del partitore interno (Ω): 15 kΩ nell'NE555.
+    pub divider_resistance: f64,
+}
+
 /// Tipo di canale di un MOSFET.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MosChannel {
@@ -374,6 +455,16 @@ pub enum ComponentKind {
     },
     /// Driver di gate: terminali ingresso, uscita, massa.
     GateDriver { model: DriverModel },
+    /// Porta logica: terminali ingresso A, (ingresso B), uscita. Alimentazione e massa
+    /// sono implicite.
+    LogicGate {
+        model: LogicFamily,
+        function: GateFunction,
+    },
+    /// Flip-flop D sul fronte di salita: terminali D, CLK, Q, Q̄.
+    FlipFlop { model: LogicFamily },
+    /// Timer 555: terminali VCC, GND, TRIG, THR, DIS, OUT.
+    Timer { model: TimerModel },
 }
 
 impl ComponentKind {
@@ -386,6 +477,9 @@ impl ComponentKind {
             | ComponentKind::OpAmp { .. }
             | ComponentKind::Regulator { .. }
             | ComponentKind::GateDriver { .. } => 3,
+            ComponentKind::LogicGate { function, .. } => function.inputs() + 1,
+            ComponentKind::FlipFlop { .. } => 4,
+            ComponentKind::Timer { .. } => 6,
             _ => 2,
         }
     }
@@ -403,7 +497,10 @@ impl ComponentKind {
             ComponentKind::Bjt { .. } | ComponentKind::Mosfet { .. } => "Q",
             ComponentKind::OpAmp { .. }
             | ComponentKind::Regulator { .. }
-            | ComponentKind::GateDriver { .. } => "U",
+            | ComponentKind::GateDriver { .. }
+            | ComponentKind::LogicGate { .. }
+            | ComponentKind::FlipFlop { .. }
+            | ComponentKind::Timer { .. } => "U",
             ComponentKind::LogicOutput { .. } => "IO",
         }
     }
@@ -433,6 +530,9 @@ impl ComponentKind {
             ComponentKind::Regulator { .. } => "Regolatore di tensione",
             ComponentKind::LogicOutput { .. } => "Uscita digitale",
             ComponentKind::GateDriver { .. } => "Driver di gate",
+            ComponentKind::LogicGate { function, .. } => function.name(),
+            ComponentKind::FlipFlop { .. } => "Flip-flop D",
+            ComponentKind::Timer { .. } => "Timer 555",
         }
     }
 
@@ -451,6 +551,12 @@ impl ComponentKind {
             ComponentKind::Regulator { .. } => &["IN", "GND", "OUT"],
             ComponentKind::LogicOutput { .. } => &["uscita", "massa"],
             ComponentKind::GateDriver { .. } => &["ingresso", "uscita", "massa"],
+            ComponentKind::LogicGate { function, .. } if function.inputs() == 1 => {
+                &["ingresso", "uscita"]
+            }
+            ComponentKind::LogicGate { .. } => &["ingresso A", "ingresso B", "uscita"],
+            ComponentKind::FlipFlop { .. } => &["D", "CLK", "Q", "Q̄"],
+            ComponentKind::Timer { .. } => &["VCC", "GND", "TRIG", "THR", "DIS", "OUT"],
             _ => &["1", "2"],
         }
     }
