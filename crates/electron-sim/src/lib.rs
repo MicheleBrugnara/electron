@@ -4,17 +4,20 @@
 //! stesso metodo usato da SPICE. Analisi disponibili:
 //!
 //! - [`operating_point`]: punto di lavoro in continua (DC);
-//! - [`transient`]: andamento nel tempo (transitorio).
+//! - [`transient`]: andamento nel tempo (transitorio);
+//! - [`ac_sweep`]: risposta in frequenza di piccolo segnale (diagramma di Bode).
 //!
 //! Convenzione delle correnti: per ogni elemento si riporta la corrente che **entra dal
 //! terminale 0** e attraversa il componente. Per un generatore di tensione che eroga
 //! potenza questa corrente è quindi negativa.
 
+pub mod ac;
 pub mod devices;
 pub mod engine;
 pub mod linalg;
 pub mod mna;
 
+pub use ac::{ac_sweep, AcParams, AcSweep};
 use electron_core::{ComponentKind, Netlist, NodeId};
 
 use engine::{Integration, Mode};
@@ -91,7 +94,10 @@ pub fn operating_point(netlist: &Netlist) -> Result<OperatingPoint, SimError> {
 }
 
 /// Vettore completo delle incognite nel punto di lavoro.
-fn dc_solution(netlist: &Netlist, layout: &Layout) -> Result<(Vec<f64>, usize), SimError> {
+pub(crate) fn dc_solution(
+    netlist: &Netlist,
+    layout: &Layout,
+) -> Result<(Vec<f64>, usize), SimError> {
     let zero = vec![0.0; layout.size];
     let full = Mode::Dc { source_scale: 1.0 };
     match engine::solve_point(netlist, layout, full, &zero) {

@@ -1,10 +1,12 @@
 //! ElectrON: simulatore di circuiti per imparare e progettare.
 
+mod analysis;
 mod editor;
 mod examples;
 mod flow;
 mod history;
 mod parts;
+mod plot;
 mod scope;
 mod symbols;
 mod templates;
@@ -14,7 +16,7 @@ use std::path::PathBuf;
 
 use iced::keyboard::{self, key::Named, Key};
 use iced::widget::{
-    button, canvas, column, container, markdown, pick_list, row, scrollable, space, text,
+    button, canvas, checkbox, column, container, markdown, pick_list, row, scrollable, space, text,
     text_input, Column,
 };
 use iced::{event, Alignment, Color, Element, Length, Subscription, Task, Theme};
@@ -54,22 +56,93 @@ pub enum Panel {
     Theory,
 }
 
+/// Lo strumento mostrato nel pannello in basso.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Instrument {
+    Scope,
+    Fft,
+    Bode,
+    Sweep,
+}
+
+impl Instrument {
+    const ALL: [Instrument; 4] = [
+        Instrument::Scope,
+        Instrument::Fft,
+        Instrument::Bode,
+        Instrument::Sweep,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Instrument::Scope => "Oscilloscopio",
+            Instrument::Fft => "FFT",
+            Instrument::Bode => "Bode",
+            Instrument::Sweep => "Sweep DC",
+        }
+    }
+}
+
+/// Un generatore dello schema, per scegliere l'ingresso del diagramma di Bode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceChoice {
+    id: ComponentId,
+    name: String,
+}
+
+impl std::fmt::Display for SourceChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
+/// Un parametro del componente selezionato, per lo sweep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldChoice {
+    index: usize,
+    label: String,
+}
+
+impl std::fmt::Display for FieldChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+/// Risultato di uno sweep, con il nome del parametro e l'unità.
+pub struct SweepResult {
+    title: String,
+    unit: &'static str,
+    log: bool,
+    sweep: analysis::Sweep,
+}
+
 /// Le forme d'onda selezionabili per un generatore.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaveKind {
     Dc,
     Sine,
     Square,
+    Triangle,
+    Sawtooth,
 }
 
 impl WaveKind {
-    const ALL: [WaveKind; 3] = [WaveKind::Dc, WaveKind::Sine, WaveKind::Square];
+    const ALL: [WaveKind; 5] = [
+        WaveKind::Dc,
+        WaveKind::Sine,
+        WaveKind::Square,
+        WaveKind::Triangle,
+        WaveKind::Sawtooth,
+    ];
 
     fn of(w: &Waveform) -> WaveKind {
         match w {
             Waveform::Dc(_) => WaveKind::Dc,
             Waveform::Sine { .. } => WaveKind::Sine,
             Waveform::Square { .. } => WaveKind::Square,
+            Waveform::Triangle { .. } => WaveKind::Triangle,
+            Waveform::Sawtooth { .. } => WaveKind::Sawtooth,
         }
     }
 
@@ -78,7 +151,9 @@ impl WaveKind {
         let level = match *w {
             Waveform::Dc(v) => v,
             Waveform::Sine { amplitude, .. } => amplitude,
-            Waveform::Square { high, .. } => high,
+            Waveform::Square { high, .. }
+            | Waveform::Triangle { high, .. }
+            | Waveform::Sawtooth { high, .. } => high,
         };
         match self {
             WaveKind::Dc => Waveform::Dc(level),
@@ -94,6 +169,16 @@ impl WaveKind {
                 frequency: 1e3,
                 duty: 0.5,
             },
+            WaveKind::Triangle => Waveform::Triangle {
+                low: -level,
+                high: level,
+                frequency: 1e3,
+            },
+            WaveKind::Sawtooth => Waveform::Sawtooth {
+                low: 0.0,
+                high: level,
+                frequency: 1e3,
+            },
         }
     }
 }
@@ -104,6 +189,8 @@ impl std::fmt::Display for WaveKind {
             WaveKind::Dc => "Continua (DC)",
             WaveKind::Sine => "Sinusoidale",
             WaveKind::Square => "Onda quadra",
+            WaveKind::Triangle => "Onda triangolare",
+            WaveKind::Sawtooth => "Dente di sega",
         })
     }
 }
@@ -150,6 +237,18 @@ pub enum Message {
     Redo,
     ToggleCurrents,
     Tick(std::time::Instant),
+    ShowInstrument(Instrument),
+    BodeSource(SourceChoice),
+    FStart(String),
+    FStop(String),
+    RunBode,
+    FftSteady(bool),
+    SweepField(FieldChoice),
+    SweepStart(String),
+    SweepStop(String),
+    SweepPoints(String),
+    SweepLog(bool),
+    RunSweep,
     ShowPanel(Panel),
     ShowSheet(&'static str),
     Link(markdown::Uri),
@@ -184,6 +283,18 @@ pub struct App {
     show_currents: bool,
     /// Tempo dell'animazione delle correnti, in secondi.
     anim_time: f32,
+    instrument: Instrument,
+    bode_source: Option<ComponentId>,
+    f_start: String,
+    f_stop: String,
+    bode: Option<Result<(Netlist, electron_sim::AcSweep), String>>,
+    fft_steady: bool,
+    sweep_field: usize,
+    sweep_start: String,
+    sweep_stop: String,
+    sweep_points: String,
+    sweep_log: bool,
+    sweep: Option<Result<SweepResult, String>>,
 }
 
 /// I fili com'erano all'inizio di un trascinamento e, per quelli collegati al componente,
@@ -267,6 +378,18 @@ impl App {
             flows: Vec::new(),
             show_currents: true,
             anim_time: 0.0,
+            instrument: Instrument::Scope,
+            bode_source: None,
+            f_start: "10".into(),
+            f_stop: "1M".into(),
+            bode: None,
+            fft_steady: true,
+            sweep_field: 0,
+            sweep_start: "0".into(),
+            sweep_stop: "10".into(),
+            sweep_points: "50".into(),
+            sweep_log: false,
+            sweep: None,
         };
         // ELECTRON_ESEMPIO=n apre l'esempio n all'avvio (utile per prove e schermate).
         let example = std::env::var("ELECTRON_ESEMPIO")
@@ -283,6 +406,14 @@ impl App {
         {
             app.schematic = electron_core::Schematic::new();
             app.insert_template(t);
+        }
+        // ELECTRON_STRUMENTO=n apre lo strumento n del pannello in basso (per le schermate).
+        if let Some(i) = std::env::var("ELECTRON_STRUMENTO")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .and_then(|i| Instrument::ALL.get(i).copied())
+        {
+            let _ = app.update(Message::ShowInstrument(i));
         }
         // L'esempio aperto all'avvio è il punto di partenza: non si annulla.
         app.history = history::History::new(&app.schematic);
@@ -345,7 +476,11 @@ impl App {
         }
     }
 
-    fn node_in(netlist: &Netlist, schematic: &Schematic, p: GridPoint) -> Option<NodeId> {
+    pub(crate) fn node_in(
+        netlist: &Netlist,
+        schematic: &Schematic,
+        p: GridPoint,
+    ) -> Option<NodeId> {
         if let Some(&n) = netlist.point_nodes.get(&p) {
             return Some(n);
         }
@@ -562,6 +697,12 @@ impl App {
             Err(electron_core::NetlistError::Empty) => None,
             Err(e) => Some(Err(e.to_string())),
         };
+        self.sweep = None;
+        if self.instrument == Instrument::Bode {
+            self.run_bode();
+        } else {
+            self.bode = None;
+        }
         self.flows = match &self.dc {
             Some(Ok((n, op))) => flow::wire_flows(&self.schematic, n, &op.terminal_currents),
             _ => Vec::new(),
@@ -583,7 +724,11 @@ impl App {
     }
 
     fn select(&mut self, id: Option<ComponentId>) {
-        self.selected = id;
+        if id != self.selected {
+            self.selected = id;
+            self.sweep_field = 0;
+            self.suggest_sweep_range();
+        }
         self.selected_wire = None;
         if let Some(c) = id.and_then(|id| self.schematic.component(id)) {
             self.set_sheet(parts::sheet_for(&c.kind));
@@ -664,6 +809,154 @@ impl App {
         self.set_sheet(t.sheet);
         self.panel = Panel::Theory;
         self.status = Some(format!("Modello inserito: {}", t.title));
+    }
+
+    /// I generatori dello schema che possono fare da ingresso per il diagramma di Bode.
+    fn sources(&self) -> Vec<SourceChoice> {
+        self.schematic
+            .components
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.kind,
+                    ComponentKind::VoltageSource { .. }
+                        | ComponentKind::CurrentSource { .. }
+                        | ComponentKind::LogicOutput { .. }
+                )
+            })
+            .map(|c| SourceChoice {
+                id: c.id,
+                name: c.name.clone(),
+            })
+            .collect()
+    }
+
+    /// Il generatore d'ingresso del Bode: quello scelto, oppure il primo sinusoidale, oppure
+    /// il primo generatore.
+    fn bode_input(&self) -> Option<ComponentId> {
+        let sources = self.sources();
+        if let Some(id) = self
+            .bode_source
+            .filter(|id| sources.iter().any(|s| s.id == *id))
+        {
+            return Some(id);
+        }
+        let sine = sources.iter().find(|s| {
+            matches!(
+                self.schematic.component(s.id).map(|c| &c.kind),
+                Some(ComponentKind::VoltageSource {
+                    waveform: Waveform::Sine { .. }
+                })
+            )
+        });
+        sine.or(sources.first()).map(|s| s.id)
+    }
+
+    fn run_bode(&mut self) {
+        let (Some(f_start), Some(f_stop)) = (parse_si(&self.f_start), parse_si(&self.f_stop))
+        else {
+            self.bode = Some(Err(
+                "Scrivi le frequenze come numeri, ad esempio 10 e 1M.".into()
+            ));
+            return;
+        };
+        let Some(input) = self.bode_input() else {
+            self.bode = Some(Err("Serve un generatore come ingresso.".into()));
+            return;
+        };
+        self.bode = Some(
+            Netlist::from_schematic(&self.schematic)
+                .map_err(|e| e.to_string())
+                .and_then(|n| {
+                    let idx = n
+                        .elements
+                        .iter()
+                        .position(|e| e.component == input)
+                        .ok_or("generatore non trovato")?;
+                    let params = electron_sim::AcParams {
+                        f_start,
+                        f_stop,
+                        points_per_decade: 50,
+                    };
+                    electron_sim::ac_sweep(&n, idx, &params)
+                        .map(|s| (n, s))
+                        .map_err(|e| e.to_string())
+                }),
+        );
+    }
+
+    fn run_sweep(&mut self) {
+        let Some(c) = self.selected.and_then(|id| self.schematic.component(id)) else {
+            self.sweep = Some(Err(
+                "Seleziona il componente di cui far variare un parametro.".into(),
+            ));
+            return;
+        };
+        let fields = parts::fields(&c.kind);
+        let Some(field) = fields.get(self.sweep_field) else {
+            self.sweep = Some(Err(
+                "Questo componente non ha parametri da far variare.".into()
+            ));
+            return;
+        };
+        let (Some(start), Some(stop), Some(points)) = (
+            parse_si(&self.sweep_start),
+            parse_si(&self.sweep_stop),
+            self.sweep_points.trim().parse::<usize>().ok(),
+        ) else {
+            self.sweep = Some(Err(
+                "Scrivi inizio, fine e numero di punti come numeri.".into()
+            ));
+            return;
+        };
+        if self.probes.is_empty() {
+            self.sweep = Some(Err(
+                "Metti almeno una sonda (P) sul nodo da misurare.".into()
+            ));
+            return;
+        }
+        let title = format!("{} di {}", field.label, c.name);
+        let unit = field.unit;
+        // Il duty cycle si scrive in percento come nel pannello delle proprietà.
+        self.sweep = Some(
+            analysis::dc_sweep(
+                &self.schematic,
+                c.id,
+                self.sweep_field,
+                (start, stop, points.min(2000)),
+                self.sweep_log,
+                &self.probes,
+            )
+            .map(|sweep| SweepResult {
+                title,
+                unit,
+                log: self.sweep_log,
+                sweep,
+            }),
+        );
+    }
+
+    /// Propone un intervallo di sweep attorno al valore attuale del parametro.
+    fn suggest_sweep_range(&mut self) {
+        let Some(c) = self.selected.and_then(|id| self.schematic.component(id)) else {
+            return;
+        };
+        if let Some(f) = parts::fields(&c.kind).get(self.sweep_field) {
+            let v = f.value;
+            let (lo, hi, log) = if f.unit == "Ω" || f.unit == "F" || f.unit == "H" || f.unit == "Hz"
+            {
+                (v / 10.0, v * 10.0, true)
+            } else if v == 0.0 {
+                (-5.0, 5.0, false)
+            } else if v > 0.0 {
+                (0.0, 2.0 * v, false)
+            } else {
+                (2.0 * v, 0.0, false)
+            };
+            self.sweep_start = format_si(lo, "").replace(' ', "");
+            self.sweep_stop = format_si(hi, "").replace(' ', "");
+            self.sweep_log = log && lo > 0.0;
+        }
     }
 
     fn run_transient(&mut self) {
@@ -918,6 +1211,29 @@ impl App {
                 }
             }
             Message::ToggleCurrents => self.show_currents = !self.show_currents,
+            Message::ShowInstrument(i) => {
+                self.instrument = i;
+                if i == Instrument::Bode && self.bode.is_none() {
+                    self.run_bode();
+                }
+            }
+            Message::BodeSource(choice) => {
+                self.bode_source = Some(choice.id);
+                self.run_bode();
+            }
+            Message::FStart(v) => self.f_start = v,
+            Message::FStop(v) => self.f_stop = v,
+            Message::RunBode => self.run_bode(),
+            Message::FftSteady(v) => self.fft_steady = v,
+            Message::SweepField(choice) => {
+                self.sweep_field = choice.index;
+                self.suggest_sweep_range();
+            }
+            Message::SweepStart(v) => self.sweep_start = v,
+            Message::SweepStop(v) => self.sweep_stop = v,
+            Message::SweepPoints(v) => self.sweep_points = v,
+            Message::SweepLog(v) => self.sweep_log = v,
+            Message::RunSweep => self.run_sweep(),
             Message::Tick(_) => {
                 // Circa 30 fotogrammi al secondo; il tempo esatto non conta.
                 self.anim_time = (self.anim_time + 1.0 / 30.0) % 3600.0;
@@ -957,7 +1273,7 @@ impl App {
         let center = column![
             self.view_banner(),
             container(editor).width(Length::Fill).height(Length::Fill),
-            self.view_scope(),
+            self.view_instruments(),
         ];
         column![
             top,
@@ -1246,6 +1562,307 @@ impl App {
         .into()
     }
 
+    fn view_instruments(&self) -> Element<'_, Message> {
+        let mut tabs = row![].spacing(4);
+        for i in Instrument::ALL {
+            let b = button(text(i.label()).size(13))
+                .padding([4, 12])
+                .on_press(Message::ShowInstrument(i));
+            tabs = tabs.push(if self.instrument == i {
+                b.style(button::primary)
+            } else {
+                b.style(button::secondary)
+            });
+        }
+        let sheet = match self.instrument {
+            Instrument::Scope => "generatori",
+            Instrument::Fft => "fft",
+            Instrument::Bode => "bode",
+            Instrument::Sweep => "sweep",
+        };
+        tabs = tabs.push(space::horizontal()).push(
+            button(text("Teoria dello strumento").size(12))
+                .padding([4, 10])
+                .style(button::text)
+                .on_press(Message::ShowSheet(sheet)),
+        );
+        let body = match self.instrument {
+            Instrument::Scope => self.view_scope(),
+            Instrument::Fft => self.view_fft(),
+            Instrument::Bode => self.view_bode(),
+            Instrument::Sweep => self.view_sweep(),
+        };
+        container(column![tabs, body].spacing(6))
+            .padding(10)
+            .width(Length::Fill)
+            .style(container::rounded_box)
+            .into()
+    }
+
+    /// Nodi sotto le sonde, con la loro etichetta e il colore del canale.
+    fn probe_nodes(&self, n: &Netlist) -> Vec<(String, NodeId, Color)> {
+        self.probes
+            .iter()
+            .enumerate()
+            .filter_map(|(ch, &p)| {
+                Self::node_in(n, &self.schematic, p)
+                    .map(|node| (format!("CH{}", ch + 1), node, editor::CHANNEL_COLORS[ch]))
+            })
+            .collect()
+    }
+
+    fn view_fft(&self) -> Element<'_, Message> {
+        let controls = row![
+            text("Spettro delle tracce dell'oscilloscopio").size(14),
+            checkbox(self.fft_steady)
+                .label("solo la seconda metà (regime)")
+                .on_toggle(Message::FftSteady)
+                .text_size(12),
+            space::horizontal(),
+            text("Durata").size(12).style(text::secondary),
+            text_input("10m", &self.t_stop)
+                .on_input(Message::TStop)
+                .on_submit(Message::RunTransient)
+                .width(70)
+                .padding(4),
+            text("s").size(12).style(text::secondary),
+            button(text("Simula").size(13))
+                .style(button::primary)
+                .on_press(Message::RunTransient),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+        let mut chart = plot::Chart {
+            x: Vec::new(),
+            x_log: true,
+            x_unit: "Hz",
+            y_unit: "dBV",
+            y2_unit: "",
+            series: Vec::new(),
+            header: String::new(),
+            hint: "Metti le sonde (P) e avvia il transitorio dall'oscilloscopio: qui vedrai \
+                   le frequenze che compongono il segnale."
+                .into(),
+        };
+        if let Some(Ok((n, t))) = &self.transient {
+            let from = if self.fft_steady { 0.5 } else { 0.0 };
+            let mut notes = Vec::new();
+            let mut few_periods = false;
+            for (label, node, color) in self.probe_nodes(n) {
+                let Some(sp) = analysis::spectrum(&t.time, &t.voltage_trace(node), from) else {
+                    continue;
+                };
+                if let Some((f0, a0)) = sp.fundamental() {
+                    let mut note =
+                        format!("{label}: {} {} pk", format_si(f0, "Hz"), format_si(a0, "V"));
+                    if sp.mean.abs() > 1e-3 * a0.max(1e-6) {
+                        note += &format!(", media {}", format_si(sp.mean, "V"));
+                    }
+                    match sp.thd() {
+                        Some(thd) => note += &format!(", THD {thd:.2}%"),
+                        None => few_periods = true,
+                    }
+                    notes.push(note);
+                }
+                if chart.x.is_empty() {
+                    chart.x = sp.frequencies.clone();
+                }
+                chart.series.push(plot::Series {
+                    label,
+                    values: sp.dbv(),
+                    color,
+                    right_axis: false,
+                    dashed: false,
+                });
+            }
+            chart.header = notes.join("   ");
+            if few_periods {
+                chart.header += "   (THD: servono più periodi, allunga la durata)";
+            }
+        }
+        column![controls, canvas(chart).width(Length::Fill).height(230)]
+            .spacing(6)
+            .into()
+    }
+
+    fn view_bode(&self) -> Element<'_, Message> {
+        let sources = self.sources();
+        let current = self
+            .bode_input()
+            .and_then(|id| sources.iter().find(|s| s.id == id).cloned());
+        let controls = row![
+            text("Ingresso").size(12).style(text::secondary),
+            pick_list(sources, current, Message::BodeSource)
+                .text_size(13)
+                .padding(4),
+            text("da").size(12).style(text::secondary),
+            text_input("10", &self.f_start)
+                .on_input(Message::FStart)
+                .on_submit(Message::RunBode)
+                .width(70)
+                .padding(4),
+            text("a").size(12).style(text::secondary),
+            text_input("1M", &self.f_stop)
+                .on_input(Message::FStop)
+                .on_submit(Message::RunBode)
+                .width(70)
+                .padding(4),
+            text("Hz").size(12).style(text::secondary),
+            button(text("Calcola").size(13))
+                .style(button::primary)
+                .on_press(Message::RunBode),
+            space::horizontal(),
+            text("Uscita: le sonde (P). Linea continua = guadagno, tratteggiata = fase.")
+                .size(12)
+                .style(text::secondary),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let mut chart = plot::Chart {
+            x: Vec::new(),
+            x_log: true,
+            x_unit: "Hz",
+            y_unit: "dB",
+            y2_unit: "°",
+            series: Vec::new(),
+            header: String::new(),
+            hint: match &self.bode {
+                Some(Err(e)) => e.clone(),
+                _ => "Metti una sonda (P) sul nodo d'uscita: il diagramma mostra il \
+                      rapporto tra la sua tensione e quella del generatore d'ingresso."
+                    .into(),
+            },
+        };
+        if let Some(Ok((n, sweep))) = &self.bode {
+            chart.x = sweep.frequencies.clone();
+            let mut notes = Vec::new();
+            for (label, node, color) in self.probe_nodes(n) {
+                let bode = sweep.bode(node);
+                let db: Vec<f64> = bode.iter().map(|b| b.0).collect();
+                let phase: Vec<f64> = bode.iter().map(|b| b.1).collect();
+                // Guadagno massimo e banda a −3 dB rispetto al massimo.
+                if let Some((imax, &gmax)) = db.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))
+                {
+                    let mut note = format!("{label}: max {gmax:.1} dB");
+                    let low = (0..imax).rev().find(|&i| db[i] < gmax - 3.0);
+                    let high = (imax..db.len()).find(|&i| db[i] < gmax - 3.0);
+                    if let Some(i) = low {
+                        note += &format!(", −3 dB a {}", format_si(sweep.frequencies[i], "Hz"));
+                    }
+                    if let Some(i) = high {
+                        note += &format!(
+                            "{} {}",
+                            if low.is_some() { " e" } else { ", −3 dB a" },
+                            format_si(sweep.frequencies[i], "Hz")
+                        );
+                    }
+                    notes.push(note);
+                }
+                chart.series.push(plot::Series {
+                    label: format!("{label} dB"),
+                    values: db,
+                    color,
+                    right_axis: false,
+                    dashed: false,
+                });
+                chart.series.push(plot::Series {
+                    label: format!("{label} fase"),
+                    values: phase,
+                    color: Color { a: 0.75, ..color },
+                    right_axis: true,
+                    dashed: true,
+                });
+            }
+            chart.header = notes.join("   ");
+        }
+        column![controls, canvas(chart).width(Length::Fill).height(230)]
+            .spacing(6)
+            .into()
+    }
+
+    fn view_sweep(&self) -> Element<'_, Message> {
+        let selected = self.selected.and_then(|id| self.schematic.component(id));
+        let choices: Vec<FieldChoice> = selected
+            .map(|c| {
+                parts::fields(&c.kind)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, f)| FieldChoice {
+                        index,
+                        label: format!("{} di {}", f.label, c.name),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let current = choices.get(self.sweep_field).cloned();
+        let controls = row![
+            pick_list(choices, current, Message::SweepField)
+                .placeholder("Seleziona un componente nello schema")
+                .text_size(13)
+                .padding(4),
+            text("da").size(12).style(text::secondary),
+            text_input("0", &self.sweep_start)
+                .on_input(Message::SweepStart)
+                .on_submit(Message::RunSweep)
+                .width(70)
+                .padding(4),
+            text("a").size(12).style(text::secondary),
+            text_input("10", &self.sweep_stop)
+                .on_input(Message::SweepStop)
+                .on_submit(Message::RunSweep)
+                .width(70)
+                .padding(4),
+            text("punti").size(12).style(text::secondary),
+            text_input("50", &self.sweep_points)
+                .on_input(Message::SweepPoints)
+                .on_submit(Message::RunSweep)
+                .width(50)
+                .padding(4),
+            checkbox(self.sweep_log)
+                .label("log")
+                .on_toggle(Message::SweepLog)
+                .text_size(12),
+            button(text("Avvia").size(13))
+                .style(button::primary)
+                .on_press(Message::RunSweep),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let mut chart = plot::Chart {
+            x: Vec::new(),
+            x_log: false,
+            x_unit: "",
+            y_unit: "V",
+            y2_unit: "",
+            series: Vec::new(),
+            header: String::new(),
+            hint: match &self.sweep {
+                Some(Err(e)) => e.clone(),
+                _ => "Seleziona un componente, scegli il parametro da far variare e premi \
+                      Avvia: il grafico mostra la tensione delle sonde (P) in continua."
+                    .into(),
+            },
+        };
+        if let Some(Ok(r)) = &self.sweep {
+            chart.x = r.sweep.values.clone();
+            chart.x_log = r.log;
+            chart.x_unit = r.unit;
+            chart.header = format!("Tensione delle sonde al variare di: {}", r.title);
+            for (ch, values) in r.sweep.voltages.iter().enumerate() {
+                chart.series.push(plot::Series {
+                    label: format!("CH{}", ch + 1),
+                    values: values.clone(),
+                    color: editor::CHANNEL_COLORS[ch],
+                    right_axis: false,
+                    dashed: false,
+                });
+            }
+        }
+        column![controls, canvas(chart).width(Length::Fill).height(230)]
+            .spacing(6)
+            .into()
+    }
+
     fn view_scope(&self) -> Element<'_, Message> {
         let controls = row![
             text("Transitorio").size(14),
@@ -1297,10 +1914,6 @@ impl App {
         let plot = canvas(scope::Scope { time, traces })
             .width(Length::Fill)
             .height(230);
-        container(column![controls, plot].spacing(6))
-            .padding(10)
-            .width(Length::Fill)
-            .style(container::rounded_box)
-            .into()
+        column![controls, plot].spacing(6).into()
     }
 }

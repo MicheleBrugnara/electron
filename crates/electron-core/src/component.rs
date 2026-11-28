@@ -23,6 +23,11 @@ pub enum Waveform {
         frequency: f64,
         duty: f64,
     },
+    /// Onda triangolare tra `low` e `high`: parte dal livello basso, sale per metà periodo
+    /// e scende per l'altra metà.
+    Triangle { low: f64, high: f64, frequency: f64 },
+    /// Dente di sega: sale da `low` a `high` in un periodo, poi torna subito a `low`.
+    Sawtooth { low: f64, high: f64, frequency: f64 },
 }
 
 impl Waveform {
@@ -60,6 +65,32 @@ impl Waveform {
                     low
                 }
             }
+            Waveform::Triangle {
+                low,
+                high,
+                frequency,
+            } => {
+                if t <= 0.0 || frequency <= 0.0 {
+                    return low;
+                }
+                let phase = (t * frequency).fract();
+                let up = if phase < 0.5 {
+                    2.0 * phase
+                } else {
+                    2.0 - 2.0 * phase
+                };
+                low + (high - low) * up
+            }
+            Waveform::Sawtooth {
+                low,
+                high,
+                frequency,
+            } => {
+                if t <= 0.0 || frequency <= 0.0 {
+                    return low;
+                }
+                low + (high - low) * (t * frequency).fract()
+            }
         }
     }
 
@@ -84,6 +115,22 @@ impl Waveform {
                     k += 1.0;
                 }
                 out.retain(|&t| t > 0.0 && t <= t_stop);
+                out
+            }
+            // Gli spigoli: i vertici del triangolo e il ritorno del dente di sega.
+            Waveform::Triangle { frequency, .. } | Waveform::Sawtooth { frequency, .. }
+                if frequency > 0.0 =>
+            {
+                let step = match self {
+                    Waveform::Triangle { .. } => 0.5,
+                    _ => 1.0,
+                } / frequency;
+                let mut out = Vec::new();
+                let mut k = 1.0;
+                while k * step <= t_stop {
+                    out.push(k * step);
+                    k += 1.0;
+                }
                 out
             }
             _ => Vec::new(),
@@ -406,5 +453,32 @@ impl ComponentKind {
             ComponentKind::GateDriver { .. } => &["ingresso", "uscita", "massa"],
             _ => &["1", "2"],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Waveform;
+
+    #[test]
+    fn triangolo_e_dente_di_sega() {
+        let tri = Waveform::Triangle {
+            low: -1.0,
+            high: 1.0,
+            frequency: 1.0,
+        };
+        assert_eq!(tri.value_at(0.0), -1.0);
+        assert!((tri.value_at(0.25) - 0.0).abs() < 1e-12);
+        assert!((tri.value_at(0.5) - 1.0).abs() < 1e-12);
+        assert!((tri.value_at(0.75) - 0.0).abs() < 1e-12);
+        assert_eq!(tri.breakpoints(1.0), vec![0.5, 1.0]);
+        let saw = Waveform::Sawtooth {
+            low: 0.0,
+            high: 10.0,
+            frequency: 100.0,
+        };
+        assert!((saw.value_at(0.005) - 5.0).abs() < 1e-9);
+        assert!(saw.value_at(0.01 + 1e-9) < 0.01);
+        assert_eq!(saw.breakpoints(0.025).len(), 2);
     }
 }

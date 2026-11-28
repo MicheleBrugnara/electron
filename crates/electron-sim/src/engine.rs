@@ -294,7 +294,7 @@ fn is_nonlinear(e: &Element) -> bool {
 }
 
 /// Costante di tempo del polo dominante dell'op-amp: τ = A0 / (2π·GBW).
-fn opamp_tau(m: &OpAmpModel) -> f64 {
+pub(crate) fn opamp_tau(m: &OpAmpModel) -> f64 {
     if m.gain_bandwidth > 0.0 {
         m.open_loop_gain / (2.0 * std::f64::consts::PI * m.gain_bandwidth)
     } else {
@@ -338,7 +338,7 @@ fn darlington_vars(
 /// Tensioni di giunzione usate all'iterazione precedente (diodo: [Vd, –];
 /// BJT: [Vbe, Vbc] come in un NPN, e per il Darlington anche quelle del secondo
 /// transistor; MOSFET: [Vgs, –]).
-fn initial_junctions(netlist: &Netlist, layout: &Layout, x: &[f64]) -> Vec<[f64; 4]> {
+pub(crate) fn initial_junctions(netlist: &Netlist, layout: &Layout, x: &[f64]) -> Vec<[f64; 4]> {
     netlist
         .elements
         .iter()
@@ -426,198 +426,7 @@ pub fn solve_point(
     let mut junction = initial_junctions(netlist, layout, &x);
 
     for iteration in 1..=MAX_ITERATIONS {
-        let mut st = Stamper::new(layout);
-        let mut limited = false;
-        for (idx, e) in netlist.elements.iter().enumerate() {
-            let a = e.nodes[0];
-            let b = *e.nodes.get(1).unwrap_or(&0);
-            match &e.kind {
-                ComponentKind::Ground => {}
-                ComponentKind::Resistor { resistance } => st.conductance(a, b, 1.0 / resistance),
-                ComponentKind::Capacitor { capacitance } => {
-                    if let Mode::Step {
-                        h,
-                        method,
-                        previous,
-                        ..
-                    } = mode
-                    {
-                        let (geq, ihist) =
-                            capacitor_companion(*capacitance, h, method, previous[idx]);
-                        st.conductance(a, b, geq);
-                        // i = geq·v − ihist: la parte −ihist è una corrente che entra in `a`.
-                        st.current(b, a, ihist);
-                    }
-                    // In DC il condensatore è un circuito aperto: nessun contributo.
-                }
-                ComponentKind::Inductor { inductance } => {
-                    let k = layout.branch_of[idx].expect("ramo dell'induttore");
-                    match mode {
-                        // In DC l'induttore è un cortocircuito: V(a) − V(b) = 0.
-                        Mode::Dc { .. } => st.branch(k, a, b, 0.0, 0.0),
-                        Mode::Step {
-                            h,
-                            method,
-                            previous,
-                            ..
-                        } => {
-                            let (req, e) =
-                                inductor_companion(*inductance, h, method, previous[idx]);
-                            st.branch(k, a, b, req, e);
-                        }
-                    }
-                }
-                ComponentKind::VoltageSource { waveform } => {
-                    let k = layout.branch_of[idx].expect("ramo del generatore");
-                    st.branch(k, a, b, 0.0, mode.source_value(waveform));
-                }
-                ComponentKind::CurrentSource { waveform } => {
-                    // La corrente esce dal terminale 0 verso il circuito.
-                    st.current(b, a, mode.source_value(waveform));
-                }
-                ComponentKind::Diode { model } => {
-                    let v_raw = Layout::voltage(&x, a) - Layout::voltage(&x, b);
-                    let v = if iteration == 1 {
-                        v_raw
-                    } else {
-                        note(
-                            &mut limited,
-                            v_raw,
-                            limit_diode(model, v_raw, junction[idx][0]),
-                        )
-                    };
-                    junction[idx][0] = v;
-                    let (id, gd) = diode_current(model, v);
-                    st.conductance(a, b, gd);
-                    // Linearizzazione: i ≈ gd·v + (id − gd·v).
-                    st.current(a, b, id - gd * v);
-                }
-                ComponentKind::Bjt { model } => {
-                    let prev = |k: usize| {
-                        (iteration > 1).then(|| [junction[idx][k], junction[idx][k + 1]])
-                    };
-                    match model.darlington {
-                        None => {
-                            let vars = [0, 1, 2].map(|i| Layout::var(e.nodes[i]));
-                            let (j, l) = stamp_bjt(&mut st, model, &x, vars, prev(0));
-                            junction[idx][..2].copy_from_slice(&j);
-                            limited |= l;
-                        }
-                        Some(d) => {
-                            let (q1, q2) = darlington_vars(e, layout, idx, d.input_resistance);
-                            let (p1, p2) = (prev(0), prev(2));
-                            let (j1, l1) = stamp_bjt(&mut st, model, &x, q1, p1);
-                            let (j2, l2) = stamp_bjt(&mut st, model, &x, q2, p2);
-                            junction[idx] = [j1[0], j1[1], j2[0], j2[1]];
-                            limited |= l1 || l2;
-                            // Resistenze interne e GMIN sui nodi interni.
-                            let b = Layout::var(e.nodes[1]);
-                            if d.input_resistance > 0.0 {
-                                st.conductance_vars(b, q1[1], 1.0 / d.input_resistance);
-                                st.conductance_vars(q1[1], None, GMIN);
-                            }
-                            if d.r_be1 > 0.0 {
-                                st.conductance_vars(q1[1], q1[2], 1.0 / d.r_be1);
-                            }
-                            if d.r_be2 > 0.0 {
-                                st.conductance_vars(q2[1], q2[2], 1.0 / d.r_be2);
-                            }
-                            st.conductance_vars(q1[2], None, GMIN);
-                        }
-                    }
-                }
-                ComponentKind::Mosfet { model } => {
-                    let [vd, vg, vs] = pin_voltages::<3>(&x, e);
-                    let raw = vg - vs;
-                    let vgs = if iteration == 1 {
-                        raw
-                    } else {
-                        note(
-                            &mut limited,
-                            raw,
-                            devices::limit_gate(raw, junction[idx][0]),
-                        )
-                    };
-                    junction[idx][0] = vgs;
-                    let v0 = [vd, vs + vgs, vs];
-                    let t = devices::mosfet(model, v0);
-                    st.device(&e.nodes, t.currents, t.g, v0);
-                }
-                ComponentKind::OpAmp { model } => {
-                    let (p, n, out) = (e.nodes[0], e.nodes[1], e.nodes[2]);
-                    let ki = layout.internal_of[idx].expect("variabile interna dell'op-amp");
-                    let ko = layout.branch_of[idx].expect("ramo d'uscita dell'op-amp");
-                    let a0 = model.open_loop_gain;
-                    // Polo dominante: y + τ·dy/dt = A0·(V+ − V−).
-                    let tau = opamp_tau(model);
-                    let (c, rhs) = match mode {
-                        Mode::Step {
-                            h,
-                            method,
-                            previous,
-                            ..
-                        } if tau > 0.0 => {
-                            let prev = previous[idx];
-                            match method {
-                                Integration::BackwardEuler => (tau / h, tau / h * prev.voltage),
-                                Integration::Trapezoidal => {
-                                    let c = 2.0 * tau / h;
-                                    (c, c * prev.voltage + prev.current)
-                                }
-                            }
-                        }
-                        _ => (0.0, 0.0),
-                    };
-                    st.a.add(ki, ki, 1.0 + c);
-                    st.add(Some(ki), Layout::var(p), -a0);
-                    st.add(Some(ki), Layout::var(n), a0);
-                    st.b[ki] += rhs;
-                    // Uscita: V(out) − Rout·i = limite(y), linearizzato attorno a y0.
-                    let (g0, dg) = devices::opamp_limit(model, x[ki]);
-                    st.add(Layout::var(out), Some(ko), 1.0);
-                    st.add(Some(ko), Layout::var(out), 1.0);
-                    st.a.add(ko, ko, -model.output_resistance);
-                    st.a.add(ko, ki, -dg);
-                    st.b[ko] += g0 - dg * x[ki];
-                }
-                ComponentKind::Regulator { model } => {
-                    let (vin, vref, out) = (e.nodes[0], e.nodes[1], e.nodes[2]);
-                    let k = layout.branch_of[idx].expect("ramo del regolatore");
-                    // La corrente di ramo `i` entra dal terminale OUT (è negativa quando il
-                    // regolatore alimenta il carico) e arriva dal terminale IN.
-                    st.add(Layout::var(out), Some(k), 1.0);
-                    st.add(Layout::var(vin), Some(k), -1.0);
-                    // Corrente di riposo: entra da IN, esce dal riferimento.
-                    st.current(vin, vref, model.quiescent_current);
-                    // V(out) − V(ref) − Rout·i = f(V(in) − V(ref)), linearizzata.
-                    let s0 = Layout::voltage(&x, vin) - Layout::voltage(&x, vref);
-                    let (f0, df) = regulator_target(model, s0);
-                    st.add(Some(k), Layout::var(out), 1.0);
-                    st.add(Some(k), Layout::var(vref), -1.0 + df);
-                    st.add(Some(k), Layout::var(vin), -df);
-                    st.a.add(k, k, -model.output_resistance);
-                    st.b[k] += f0 - df * s0;
-                }
-                ComponentKind::LogicOutput {
-                    model,
-                    frequency,
-                    duty,
-                } => {
-                    let k = layout.branch_of[idx].expect("ramo dell'uscita digitale");
-                    let w = model.waveform(*frequency, *duty);
-                    st.branch(k, a, b, model.output_resistance, mode.source_value(&w));
-                }
-                ComponentKind::GateDriver { model } => {
-                    let (vin, out, gnd) = (e.nodes[0], e.nodes[1], e.nodes[2]);
-                    let k = layout.branch_of[idx].expect("ramo del driver");
-                    let s0 = Layout::voltage(&x, vin) - Layout::voltage(&x, gnd);
-                    let (f0, df) = driver_level(model, s0);
-                    st.branch(k, out, gnd, model.output_resistance, f0 - df * s0);
-                    st.add(Some(k), Layout::var(vin), -df);
-                    st.add(Some(k), Layout::var(gnd), df);
-                }
-            }
-        }
+        let (st, limited) = assemble(netlist, layout, mode, &x, iteration, &mut junction);
 
         let x_new = linalg::solve(st.a, st.b).map_err(|_| SimError::Singular)?;
         if x_new.iter().any(|v| !v.is_finite()) {
@@ -637,6 +446,209 @@ pub fn solve_point(
         }
     }
     Err(SimError::NoConvergence)
+}
+
+/// Costruisce il sistema linearizzato attorno a `x` (un'iterazione di Newton-Raphson).
+/// Alla prima iterazione le giunzioni non vengono limitate. Restituisce il sistema e se la
+/// limitazione è intervenuta.
+pub(crate) fn assemble(
+    netlist: &Netlist,
+    layout: &Layout,
+    mode: Mode,
+    x: &[f64],
+    iteration: usize,
+    junction: &mut [[f64; 4]],
+) -> (Stamper, bool) {
+    let mut st = Stamper::new(layout);
+    let mut limited = false;
+    for (idx, e) in netlist.elements.iter().enumerate() {
+        let a = e.nodes[0];
+        let b = *e.nodes.get(1).unwrap_or(&0);
+        match &e.kind {
+            ComponentKind::Ground => {}
+            ComponentKind::Resistor { resistance } => st.conductance(a, b, 1.0 / resistance),
+            ComponentKind::Capacitor { capacitance } => {
+                if let Mode::Step {
+                    h,
+                    method,
+                    previous,
+                    ..
+                } = mode
+                {
+                    let (geq, ihist) = capacitor_companion(*capacitance, h, method, previous[idx]);
+                    st.conductance(a, b, geq);
+                    // i = geq·v − ihist: la parte −ihist è una corrente che entra in `a`.
+                    st.current(b, a, ihist);
+                }
+                // In DC il condensatore è un circuito aperto: nessun contributo.
+            }
+            ComponentKind::Inductor { inductance } => {
+                let k = layout.branch_of[idx].expect("ramo dell'induttore");
+                match mode {
+                    // In DC l'induttore è un cortocircuito: V(a) − V(b) = 0.
+                    Mode::Dc { .. } => st.branch(k, a, b, 0.0, 0.0),
+                    Mode::Step {
+                        h,
+                        method,
+                        previous,
+                        ..
+                    } => {
+                        let (req, e) = inductor_companion(*inductance, h, method, previous[idx]);
+                        st.branch(k, a, b, req, e);
+                    }
+                }
+            }
+            ComponentKind::VoltageSource { waveform } => {
+                let k = layout.branch_of[idx].expect("ramo del generatore");
+                st.branch(k, a, b, 0.0, mode.source_value(waveform));
+            }
+            ComponentKind::CurrentSource { waveform } => {
+                // La corrente esce dal terminale 0 verso il circuito.
+                st.current(b, a, mode.source_value(waveform));
+            }
+            ComponentKind::Diode { model } => {
+                let v_raw = Layout::voltage(x, a) - Layout::voltage(x, b);
+                let v = if iteration == 1 {
+                    v_raw
+                } else {
+                    note(
+                        &mut limited,
+                        v_raw,
+                        limit_diode(model, v_raw, junction[idx][0]),
+                    )
+                };
+                junction[idx][0] = v;
+                let (id, gd) = diode_current(model, v);
+                st.conductance(a, b, gd);
+                // Linearizzazione: i ≈ gd·v + (id − gd·v).
+                st.current(a, b, id - gd * v);
+            }
+            ComponentKind::Bjt { model } => {
+                let prev =
+                    |k: usize| (iteration > 1).then(|| [junction[idx][k], junction[idx][k + 1]]);
+                match model.darlington {
+                    None => {
+                        let vars = [0, 1, 2].map(|i| Layout::var(e.nodes[i]));
+                        let (j, l) = stamp_bjt(&mut st, model, x, vars, prev(0));
+                        junction[idx][..2].copy_from_slice(&j);
+                        limited |= l;
+                    }
+                    Some(d) => {
+                        let (q1, q2) = darlington_vars(e, layout, idx, d.input_resistance);
+                        let (p1, p2) = (prev(0), prev(2));
+                        let (j1, l1) = stamp_bjt(&mut st, model, x, q1, p1);
+                        let (j2, l2) = stamp_bjt(&mut st, model, x, q2, p2);
+                        junction[idx] = [j1[0], j1[1], j2[0], j2[1]];
+                        limited |= l1 || l2;
+                        // Resistenze interne e GMIN sui nodi interni.
+                        let b = Layout::var(e.nodes[1]);
+                        if d.input_resistance > 0.0 {
+                            st.conductance_vars(b, q1[1], 1.0 / d.input_resistance);
+                            st.conductance_vars(q1[1], None, GMIN);
+                        }
+                        if d.r_be1 > 0.0 {
+                            st.conductance_vars(q1[1], q1[2], 1.0 / d.r_be1);
+                        }
+                        if d.r_be2 > 0.0 {
+                            st.conductance_vars(q2[1], q2[2], 1.0 / d.r_be2);
+                        }
+                        st.conductance_vars(q1[2], None, GMIN);
+                    }
+                }
+            }
+            ComponentKind::Mosfet { model } => {
+                let [vd, vg, vs] = pin_voltages::<3>(x, e);
+                let raw = vg - vs;
+                let vgs = if iteration == 1 {
+                    raw
+                } else {
+                    note(
+                        &mut limited,
+                        raw,
+                        devices::limit_gate(raw, junction[idx][0]),
+                    )
+                };
+                junction[idx][0] = vgs;
+                let v0 = [vd, vs + vgs, vs];
+                let t = devices::mosfet(model, v0);
+                st.device(&e.nodes, t.currents, t.g, v0);
+            }
+            ComponentKind::OpAmp { model } => {
+                let (p, n, out) = (e.nodes[0], e.nodes[1], e.nodes[2]);
+                let ki = layout.internal_of[idx].expect("variabile interna dell'op-amp");
+                let ko = layout.branch_of[idx].expect("ramo d'uscita dell'op-amp");
+                let a0 = model.open_loop_gain;
+                // Polo dominante: y + τ·dy/dt = A0·(V+ − V−).
+                let tau = opamp_tau(model);
+                let (c, rhs) = match mode {
+                    Mode::Step {
+                        h,
+                        method,
+                        previous,
+                        ..
+                    } if tau > 0.0 => {
+                        let prev = previous[idx];
+                        match method {
+                            Integration::BackwardEuler => (tau / h, tau / h * prev.voltage),
+                            Integration::Trapezoidal => {
+                                let c = 2.0 * tau / h;
+                                (c, c * prev.voltage + prev.current)
+                            }
+                        }
+                    }
+                    _ => (0.0, 0.0),
+                };
+                st.a.add(ki, ki, 1.0 + c);
+                st.add(Some(ki), Layout::var(p), -a0);
+                st.add(Some(ki), Layout::var(n), a0);
+                st.b[ki] += rhs;
+                // Uscita: V(out) − Rout·i = limite(y), linearizzato attorno a y0.
+                let (g0, dg) = devices::opamp_limit(model, x[ki]);
+                st.add(Layout::var(out), Some(ko), 1.0);
+                st.add(Some(ko), Layout::var(out), 1.0);
+                st.a.add(ko, ko, -model.output_resistance);
+                st.a.add(ko, ki, -dg);
+                st.b[ko] += g0 - dg * x[ki];
+            }
+            ComponentKind::Regulator { model } => {
+                let (vin, vref, out) = (e.nodes[0], e.nodes[1], e.nodes[2]);
+                let k = layout.branch_of[idx].expect("ramo del regolatore");
+                // La corrente di ramo `i` entra dal terminale OUT (è negativa quando il
+                // regolatore alimenta il carico) e arriva dal terminale IN.
+                st.add(Layout::var(out), Some(k), 1.0);
+                st.add(Layout::var(vin), Some(k), -1.0);
+                // Corrente di riposo: entra da IN, esce dal riferimento.
+                st.current(vin, vref, model.quiescent_current);
+                // V(out) − V(ref) − Rout·i = f(V(in) − V(ref)), linearizzata.
+                let s0 = Layout::voltage(x, vin) - Layout::voltage(x, vref);
+                let (f0, df) = regulator_target(model, s0);
+                st.add(Some(k), Layout::var(out), 1.0);
+                st.add(Some(k), Layout::var(vref), -1.0 + df);
+                st.add(Some(k), Layout::var(vin), -df);
+                st.a.add(k, k, -model.output_resistance);
+                st.b[k] += f0 - df * s0;
+            }
+            ComponentKind::LogicOutput {
+                model,
+                frequency,
+                duty,
+            } => {
+                let k = layout.branch_of[idx].expect("ramo dell'uscita digitale");
+                let w = model.waveform(*frequency, *duty);
+                st.branch(k, a, b, model.output_resistance, mode.source_value(&w));
+            }
+            ComponentKind::GateDriver { model } => {
+                let (vin, out, gnd) = (e.nodes[0], e.nodes[1], e.nodes[2]);
+                let k = layout.branch_of[idx].expect("ramo del driver");
+                let s0 = Layout::voltage(x, vin) - Layout::voltage(x, gnd);
+                let (f0, df) = driver_level(model, s0);
+                st.branch(k, out, gnd, model.output_resistance, f0 - df * s0);
+                st.add(Some(k), Layout::var(vin), -df);
+                st.add(Some(k), Layout::var(gnd), df);
+            }
+        }
+    }
+    (st, limited)
 }
 
 /// Corrente che entra in ogni terminale di ogni elemento, dato il vettore delle incognite.

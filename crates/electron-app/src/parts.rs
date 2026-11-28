@@ -13,6 +13,7 @@ pub enum PartKind {
     VoltageDc,
     VoltageSine,
     VoltageSquare,
+    VoltageTriangle,
     CurrentDc,
     /// Diodo del catalogo, per indice in [`catalog::diodes`].
     Diode(usize),
@@ -40,6 +41,7 @@ impl PartKind {
             PartKind::VoltageDc => "Generatore DC".into(),
             PartKind::VoltageSine => "Generatore sinusoidale".into(),
             PartKind::VoltageSquare => "Onda quadra".into(),
+            PartKind::VoltageTriangle => "Onda triangolare".into(),
             PartKind::CurrentDc => "Generatore di corrente".into(),
             PartKind::Diode(i) => catalog::diodes()[i].code.to_string(),
             PartKind::Bjt(i) => catalog::bjts()[i].code.to_string(),
@@ -80,6 +82,13 @@ impl PartKind {
                     duty: 0.5,
                 },
             },
+            PartKind::VoltageTriangle => ComponentKind::VoltageSource {
+                waveform: Waveform::Triangle {
+                    low: -5.0,
+                    high: 5.0,
+                    frequency: 1e3,
+                },
+            },
             PartKind::CurrentDc => ComponentKind::CurrentSource {
                 waveform: Waveform::Dc(1e-3),
             },
@@ -107,6 +116,7 @@ impl PartKind {
                     PartKind::VoltageDc,
                     PartKind::VoltageSine,
                     PartKind::VoltageSquare,
+                    PartKind::VoltageTriangle,
                     PartKind::CurrentDc,
                     PartKind::Ground,
                 ],
@@ -258,6 +268,20 @@ pub fn fields(kind: &ComponentKind) -> Vec<Field> {
                     f("Frequenza", "Hz", frequency),
                     f("Duty cycle", "%", duty * 100.0),
                 ],
+                Waveform::Triangle {
+                    low,
+                    high,
+                    frequency,
+                }
+                | Waveform::Sawtooth {
+                    low,
+                    high,
+                    frequency,
+                } => vec![
+                    f("Livello basso", u, low),
+                    f("Livello alto", u, high),
+                    f("Frequenza", "Hz", frequency),
+                ],
             }
         }
     }
@@ -334,6 +358,20 @@ pub fn set_field(kind: &mut ComponentKind, index: usize, value: f64) {
                     2 => *frequency = value,
                     _ => *duty = (value / 100.0).clamp(0.0, 1.0),
                 },
+                Waveform::Triangle {
+                    low,
+                    high,
+                    frequency,
+                }
+                | Waveform::Sawtooth {
+                    low,
+                    high,
+                    frequency,
+                } => match index {
+                    0 => *low = value,
+                    1 => *high = value,
+                    _ => *frequency = value,
+                },
             }
         }
     }
@@ -385,6 +423,12 @@ pub fn short_value(kind: &ComponentKind) -> String {
                     ..
                 } => format!("{} {}", format_si(amplitude, u), format_si(frequency, "Hz")),
                 Waveform::Square {
+                    high, frequency, ..
+                }
+                | Waveform::Triangle {
+                    high, frequency, ..
+                }
+                | Waveform::Sawtooth {
                     high, frequency, ..
                 } => format!("{} {}", format_si(high, u), format_si(frequency, "Hz")),
             }
