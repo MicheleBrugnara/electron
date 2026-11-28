@@ -74,17 +74,22 @@ pub fn component_at(components: &[Component], x: f32, y: f32) -> Option<&Compone
     components
         .iter()
         .filter(|c| {
+            // Coordinate nel sistema locale del componente (rotazione inversa).
             let dx = x - c.position.x as f32;
             let dy = y - c.position.y as f32;
-            let (along, across) = match c.rotation {
-                electron_core::Rotation::R0 | electron_core::Rotation::R180 => (dx, dy),
-                _ => (dy, dx),
+            let (lx, ly) = match c.rotation {
+                electron_core::Rotation::R0 => (dx, dy),
+                electron_core::Rotation::R90 => (dy, -dx),
+                electron_core::Rotation::R180 => (-dx, -dy),
+                electron_core::Rotation::R270 => (-dy, dx),
             };
-            if matches!(c.kind, ComponentKind::Ground) {
-                dx.abs() <= 1.0 && (-0.3..=1.8).contains(&dy)
-            } else {
-                along.abs() <= 1.6 && across.abs() <= 1.1
-            }
+            let (x0, x1, y0, y1) = match c.kind {
+                ComponentKind::Ground => (-1.0, 1.0, -0.3, 1.8),
+                ComponentKind::Bjt { .. } | ComponentKind::Mosfet { .. } => (-1.6, 1.6, -1.8, 1.8),
+                ComponentKind::OpAmp { .. } => (-2.6, 2.6, -2.1, 2.1),
+                _ => (-1.6, 1.6, -1.1, 1.1),
+            };
+            (x0..=x1).contains(&lx) && (y0..=y1).contains(&ly)
         })
         .min_by(|a, b| {
             let da = (x - a.position.x as f32).hypot(y - a.position.y as f32);

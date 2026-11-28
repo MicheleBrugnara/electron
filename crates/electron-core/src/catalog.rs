@@ -1,10 +1,13 @@
 //! Catalogo di componenti reali che si trovano in commercio.
 //!
-//! Per ora contiene le serie di valori standard per resistori e condensatori e i diodi più
-//! comuni. Transistor, op-amp e integrati da catalogo arriveranno insieme ai loro modelli.
-//! I parametri dei diodi sono approssimati dai modelli SPICE pubblicati per ciascuna sigla.
+//! Contiene le serie di valori standard per resistori e condensatori, i diodi, i transistor
+//! e gli amplificatori operazionali più comuni. I parametri sono approssimati dai modelli
+//! SPICE pubblicati dai produttori e dai valori tipici dei datasheet: bastano per progettare
+//! e capire, non per una verifica di precisione.
 
-use crate::component::{ComponentKind, DiodeModel};
+use crate::component::{
+    BjtModel, BjtPolarity, ComponentKind, DiodeModel, MosChannel, MosfetModel, OpAmpModel,
+};
 
 /// Serie E12 (tolleranza 10%): mantisse per una decade.
 pub const E12: [f64; 12] = [1.0, 1.2, 1.5, 1.8, 2.2, 2.7, 3.3, 3.9, 4.7, 5.6, 6.8, 8.2];
@@ -85,9 +88,219 @@ pub fn diodes() -> Vec<Part> {
     ]
 }
 
+fn bjt(
+    code: &'static str,
+    description: &'static str,
+    polarity: BjtPolarity,
+    is: f64,
+    bf: f64,
+    br: f64,
+    vaf: f64,
+) -> Part {
+    Part {
+        code,
+        description,
+        kind: ComponentKind::Bjt {
+            model: BjtModel {
+                polarity,
+                saturation_current: is,
+                beta_forward: bf,
+                beta_reverse: br,
+                early_voltage: vaf,
+            },
+        },
+    }
+}
+
+/// I transistor bipolari disponibili nel catalogo.
+pub fn bjts() -> Vec<Part> {
+    use BjtPolarity::*;
+    vec![
+        bjt(
+            "BC547B",
+            "NPN di segnale, 45 V, 100 mA, β ≈ 290",
+            Npn,
+            1.8e-14,
+            290.0,
+            7.5,
+            63.0,
+        ),
+        bjt(
+            "BC557B",
+            "PNP di segnale, complementare del BC547, β ≈ 250",
+            Pnp,
+            1.0e-14,
+            250.0,
+            3.0,
+            40.0,
+        ),
+        bjt(
+            "2N2222A",
+            "NPN di commutazione, 40 V, 600 mA, β ≈ 250",
+            Npn,
+            1.43e-14,
+            256.0,
+            6.1,
+            74.0,
+        ),
+        bjt(
+            "2N3904",
+            "NPN di segnale, 40 V, 200 mA, β ≈ 400",
+            Npn,
+            6.7e-15,
+            416.0,
+            0.74,
+            74.0,
+        ),
+        bjt(
+            "2N3906",
+            "PNP di segnale, complementare del 2N3904, β ≈ 180",
+            Pnp,
+            1.4e-15,
+            181.0,
+            5.0,
+            18.7,
+        ),
+    ]
+}
+
+fn mosfet(
+    code: &'static str,
+    description: &'static str,
+    channel: MosChannel,
+    vto: f64,
+    beta: f64,
+) -> Part {
+    Part {
+        code,
+        description,
+        kind: ComponentKind::Mosfet {
+            model: MosfetModel {
+                channel,
+                threshold: vto,
+                transconductance: beta,
+                lambda: 0.01,
+            },
+        },
+    }
+}
+
+/// I MOSFET disponibili nel catalogo.
+pub fn mosfets() -> Vec<Part> {
+    vec![
+        mosfet(
+            "2N7000",
+            "Canale N di segnale, 60 V, 200 mA, soglia ≈ 2,1 V",
+            MosChannel::N,
+            2.1,
+            0.07,
+        ),
+        mosfet(
+            "IRLZ44N",
+            "Canale N di potenza a livello logico, 55 V, 47 A, si pilota a 5 V",
+            MosChannel::N,
+            1.8,
+            14.0,
+        ),
+        mosfet(
+            "IRF9540N",
+            "Canale P di potenza, −100 V, −23 A, soglia ≈ −3 V",
+            MosChannel::P,
+            3.0,
+            1.2,
+        ),
+    ]
+}
+
+fn opamp(
+    code: &'static str,
+    description: &'static str,
+    a0: f64,
+    gbw: f64,
+    rout: f64,
+    swing: f64,
+) -> Part {
+    Part {
+        code,
+        description,
+        kind: ComponentKind::OpAmp {
+            model: OpAmpModel {
+                open_loop_gain: a0,
+                gain_bandwidth: gbw,
+                output_resistance: rout,
+                v_out_max: swing,
+                v_out_min: -swing,
+            },
+        },
+    }
+}
+
+/// Gli amplificatori operazionali disponibili nel catalogo. L'escursione d'uscita è quella
+/// tipica con alimentazione ±15 V; si può modificare per altre alimentazioni.
+pub fn opamps() -> Vec<Part> {
+    vec![
+        opamp(
+            "Ideale",
+            "Op-amp ideale: guadagno 10⁶, banda infinita, uscita ±15 V",
+            1e6,
+            0.0,
+            0.0,
+            15.0,
+        ),
+        opamp(
+            "LM358",
+            "Doppio op-amp di uso generale, anche a singola alimentazione, 1 MHz",
+            1e5,
+            1e6,
+            50.0,
+            13.5,
+        ),
+        opamp(
+            "TL072",
+            "Doppio op-amp a ingresso JFET, basso rumore, 3 MHz",
+            2e5,
+            3e6,
+            50.0,
+            13.5,
+        ),
+        opamp(
+            "NE5532",
+            "Doppio op-amp audio a basso rumore, 10 MHz",
+            1e5,
+            10e6,
+            30.0,
+            13.0,
+        ),
+    ]
+}
+
+/// Cerca nel catalogo la sigla di un componente, confrontandone i parametri.
+pub fn code_of(kind: &ComponentKind) -> Option<&'static str> {
+    let list = match kind {
+        ComponentKind::Diode { .. } => diodes(),
+        ComponentKind::Bjt { .. } => bjts(),
+        ComponentKind::Mosfet { .. } => mosfets(),
+        ComponentKind::OpAmp { .. } => opamps(),
+        _ => return None,
+    };
+    list.into_iter().find(|p| p.kind == *kind).map(|p| p.code)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sigle_ritrovate() {
+        for p in bjts()
+            .into_iter()
+            .chain(mosfets())
+            .chain(opamps())
+            .chain(diodes())
+        {
+            assert_eq!(code_of(&p.kind), Some(p.code));
+        }
+    }
 
     #[test]
     fn valori_standard() {

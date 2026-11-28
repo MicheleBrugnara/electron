@@ -79,8 +79,16 @@ pub const HALF_LENGTH: i32 = 2;
 impl Component {
     /// Posizione dei terminali sulla griglia, nell'ordine definito da [`ComponentKind`].
     pub fn pins(&self) -> Vec<Point> {
-        let offsets: &[Point] = match self.kind.pin_count() {
-            1 => &[Point::new(0, 0)],
+        let offsets: &[Point] = match &self.kind {
+            ComponentKind::Ground => &[Point::new(0, 0)],
+            // Collettore/drain in alto a destra, base/gate a sinistra, emettitore/source in basso.
+            ComponentKind::Bjt { .. } | ComponentKind::Mosfet { .. } => {
+                &[Point::new(1, -2), Point::new(-2, 0), Point::new(1, 2)]
+            }
+            // Ingresso + in basso a sinistra, − in alto a sinistra, uscita a destra.
+            ComponentKind::OpAmp { .. } => {
+                &[Point::new(-3, 1), Point::new(-3, -1), Point::new(3, 0)]
+            }
             _ => &[Point::new(-HALF_LENGTH, 0), Point::new(HALF_LENGTH, 0)],
         };
         offsets

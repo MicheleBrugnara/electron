@@ -105,14 +105,14 @@ impl std::fmt::Display for WaveKind {
     }
 }
 
-/// Un diodo del catalogo, per il menu a tendina.
+/// Un componente del catalogo, per il menu a tendina.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiodeChoice {
+pub struct PartChoice {
     index: usize,
     code: &'static str,
 }
 
-impl std::fmt::Display for DiodeChoice {
+impl std::fmt::Display for PartChoice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.code)
     }
@@ -131,7 +131,7 @@ pub enum Message {
     Rotate,
     Delete,
     FieldChanged(usize, String),
-    DiodeChosen(DiodeChoice),
+    PartChosen(PartChoice),
     WaveChosen(WaveKind),
     TStop(String),
     TStep(String),
@@ -193,7 +193,13 @@ impl App {
             file: None,
             status: None,
         };
-        app.load_example(1);
+        // ELECTRON_ESEMPIO=n apre l'esempio n all'avvio (utile per prove e schermate).
+        let example = std::env::var("ELECTRON_ESEMPIO")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&i| i < examples::EXAMPLES.len())
+            .unwrap_or(1);
+        app.load_example(example);
         app
     }
 
@@ -288,21 +294,85 @@ impl App {
             .iter()
             .enumerate()
             .find(|(_, e)| e.component == id)?;
-        let v = op.voltage(e.nodes[0]) - op.voltage(e.nodes[1]);
-        let i = op.element_currents[idx];
-        let p = v * i;
-        let power = if p < 0.0 {
-            format!("P = {} erogata", format_si(-p, "W"))
-        } else {
-            format!("P = {}", format_si(p, "W"))
+        let v = |pin: usize| op.voltage(e.nodes[pin]);
+        let i = &op.terminal_currents[idx];
+        let fv = |x: f64| format_si(x, "V");
+        let fa = |x: f64| format_si(x, "A");
+        let fw = |x: f64| format_si(x, "W");
+        let text = match &e.kind {
+            ComponentKind::Bjt { model } => {
+                let s = match model.polarity {
+                    electron_core::BjtPolarity::Npn => 1.0,
+                    electron_core::BjtPolarity::Pnp => -1.0,
+                };
+                let (vbe, vce) = (v(1) - v(2), v(0) - v(2));
+                let (ic, ib) = (i[0], i[1]);
+                // Zona di funzionamento, ragionando come in un NPN.
+                let zone = if s * vbe < 0.5 {
+                    "interdizione"
+                } else if s * vce < 0.25 {
+                    "saturazione"
+                } else {
+                    "zona attiva"
+                };
+                let beta = if ib.abs() > 1e-15 {
+                    format!("{:.0}", ic / ib)
+                } else {
+                    "–".into()
+                };
+                format!(
+                    "{} · {zone}\nVbe = {}\nVce = {}\nIc = {}\nIb = {}\nIc/Ib = {beta}\nP = {}",
+                    e.name,
+                    fv(vbe),
+                    fv(vce),
+                    fa(ic),
+                    fa(ib),
+                    fw(vce * ic + vbe * ib)
+                )
+            }
+            ComponentKind::Mosfet { model } => {
+                let s = match model.channel {
+                    electron_core::MosChannel::N => 1.0,
+                    electron_core::MosChannel::P => -1.0,
+                };
+                let (vgs, vds) = (v(1) - v(2), v(0) - v(2));
+                let vov = s * vgs - model.threshold;
+                let zone = if vov <= 0.0 {
+                    "interdizione"
+                } else if s * vds < vov {
+                    "zona lineare (ohmica)"
+                } else {
+                    "saturazione"
+                };
+                format!(
+                    "{} · {zone}\nVgs = {}\nVds = {}\nId = {}\nP = {}",
+                    e.name,
+                    fv(vgs),
+                    fv(vds),
+                    fa(i[0]),
+                    fw(vds * i[0])
+                )
+            }
+            ComponentKind::OpAmp { .. } => format!(
+                "{}\nV+ − V− = {}\nVout = {}\nIout = {}",
+                e.name,
+                fv(v(0) - v(1)),
+                fv(v(2)),
+                // Corrente erogata dall'uscita verso il circuito.
+                fa(-i[2])
+            ),
+            _ => {
+                let volt = v(0) - v(1);
+                let p = volt * i[0];
+                let power = if p < 0.0 {
+                    format!("P = {} erogata", fw(-p))
+                } else {
+                    format!("P = {}", fw(p))
+                };
+                format!("{}\nV = {}\nI = {}\n{}", e.name, fv(volt), fa(i[0]), power)
+            }
         };
-        Some(format!(
-            "{}\nV = {}\nI = {}\n{}",
-            e.name,
-            format_si(v, "V"),
-            format_si(i, "A"),
-            power
-        ))
+        Some(text)
     }
 
     // ---- Aggiornamento ----
@@ -512,12 +582,12 @@ impl App {
                     self.field_inputs = inputs;
                 }
             }
-            Message::DiodeChosen(choice) => {
+            Message::PartChosen(choice) => {
                 if let Some(c) = self
                     .selected
                     .and_then(|id| self.schematic.component_mut(id))
                 {
-                    c.kind = catalog::diodes()[choice.index].kind.clone();
+                    c.kind = parts::family(&c.kind)[choice.index].kind.clone();
                     self.changed();
                 }
             }
@@ -759,24 +829,31 @@ impl App {
             Some(c) => {
                 col = col.push(text(format!("{} · {}", c.name, c.kind.display_name())).size(18));
                 match &c.kind {
-                    ComponentKind::Diode { model } => {
-                        let options: Vec<DiodeChoice> = catalog::diodes()
+                    ComponentKind::Diode { .. }
+                    | ComponentKind::Bjt { .. }
+                    | ComponentKind::Mosfet { .. }
+                    | ComponentKind::OpAmp { .. } => {
+                        let family = parts::family(&c.kind);
+                        let options: Vec<PartChoice> = family
                             .iter()
                             .enumerate()
-                            .map(|(index, p)| DiodeChoice {
+                            .map(|(index, p)| PartChoice {
                                 index,
                                 code: p.code,
                             })
                             .collect();
-                        let current = parts::diode_code(model)
+                        let current = catalog::code_of(&c.kind)
                             .and_then(|code| options.iter().find(|o| o.code == code).cloned());
-                        let description = current
-                            .as_ref()
-                            .map(|o| catalog::diodes()[o.index].description)
-                            .unwrap_or("");
+                        let description = match &current {
+                            Some(o) => family[o.index].description,
+                            None => {
+                                "Parametri modificati a mano: non corrisponde più a un \
+                                     componente del catalogo."
+                            }
+                        };
                         col = col.push(text("Componente").size(12).style(text::secondary));
                         col = col.push(
-                            pick_list(options, current, Message::DiodeChosen).width(Length::Fill),
+                            pick_list(options, current, Message::PartChosen).width(Length::Fill),
                         );
                         col = col.push(text(description).size(12).style(text::secondary));
                     }

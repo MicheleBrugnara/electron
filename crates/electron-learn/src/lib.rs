@@ -35,6 +35,21 @@ pub const SHEETS: &[Sheet] = &[
         body: include_str!("../schede/diodo.md"),
     },
     Sheet {
+        id: "transistor",
+        title: "Transistor bipolare",
+        body: include_str!("../schede/transistor.md"),
+    },
+    Sheet {
+        id: "mosfet",
+        title: "MOSFET",
+        body: include_str!("../schede/mosfet.md"),
+    },
+    Sheet {
+        id: "opamp",
+        title: "Amplificatore operazionale",
+        body: include_str!("../schede/opamp.md"),
+    },
+    Sheet {
         id: "generatori",
         title: "Generatori e massa",
         body: include_str!("../schede/generatori.md"),
