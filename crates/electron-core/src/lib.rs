@@ -1,0 +1,16 @@
+//! # electron-core
+//!
+//! Il modello del circuito di ElectrON: i componenti con i loro parametri, lo schema
+//! disegnato sulla griglia, l'estrazione della netlist e il salvataggio su file.
+//! Non dipende né dall'interfaccia né dal simulatore.
+
+pub mod catalog;
+pub mod component;
+pub mod file;
+pub mod netlist;
+pub mod schematic;
+pub mod units;
+
+pub use component::{ComponentKind, DiodeModel, Waveform};
+pub use netlist::{Element, Netlist, NetlistError, NodeId, GROUND};
+pub use schematic::{Component, ComponentId, Point, Rotation, Schematic, Wire};

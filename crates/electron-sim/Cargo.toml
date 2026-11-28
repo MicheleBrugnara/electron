@@ -1,0 +1,11 @@
+[package]
+name = "electron-sim"
+description = "Motore di simulazione di ElectrON: analisi nodale modificata (MNA)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+electron-core.workspace = true
+thiserror.workspace = true

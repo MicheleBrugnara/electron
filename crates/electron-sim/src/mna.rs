@@ -1,0 +1,126 @@
+//! Costruzione del sistema MNA (analisi nodale modificata).
+//!
+//! Le incognite sono, nell'ordine:
+//! 1. le tensioni dei nodi diversi dalla massa (il nodo `k` corrisponde all'incognita `k - 1`);
+//! 2. le correnti di ramo dei generatori di tensione e degli induttori.
+//!
+//! Ogni riga di nodo esprime la legge di Kirchhoff delle correnti: la somma delle correnti
+//! che **escono** dal nodo attraverso i componenti è uguale alla corrente iniettata dai
+//! generatori. Ogni riga di ramo esprime la relazione tensione-corrente del componente.
+
+use electron_core::{ComponentKind, Netlist, NodeId, GROUND};
+
+use crate::linalg::Matrix;
+
+/// Conduttanza minima verso massa aggiunta a ogni nodo (come GMIN in SPICE). Evita che un
+/// nodo isolato, ad esempio tra due condensatori in DC, renda il sistema singolare.
+pub const GMIN: f64 = 1e-12;
+
+/// Dove si trovano le incognite di un circuito.
+#[derive(Debug, Clone)]
+pub struct Layout {
+    /// Numero di nodi diversi dalla massa.
+    pub nodes: usize,
+    /// Per ogni elemento della netlist, l'indice della sua corrente di ramo (se ne ha una).
+    pub branch_of: Vec<Option<usize>>,
+    /// Numero totale di incognite.
+    pub size: usize,
+}
+
+impl Layout {
+    pub fn new(netlist: &Netlist) -> Self {
+        let nodes = netlist.node_count - 1;
+        let mut next = nodes;
+        let branch_of = netlist
+            .elements
+            .iter()
+            .map(|e| match e.kind {
+                ComponentKind::VoltageSource { .. } | ComponentKind::Inductor { .. } => {
+                    next += 1;
+                    Some(next - 1)
+                }
+                _ => None,
+            })
+            .collect();
+        Layout {
+            nodes,
+            branch_of,
+            size: next,
+        }
+    }
+
+    /// Indice dell'incognita di tensione di un nodo; la massa non ha incognita.
+    pub fn var(node: NodeId) -> Option<usize> {
+        if node == GROUND {
+            None
+        } else {
+            Some(node - 1)
+        }
+    }
+
+    /// Tensione di un nodo letta dal vettore delle incognite.
+    pub fn voltage(x: &[f64], node: NodeId) -> f64 {
+        Self::var(node).map_or(0.0, |i| x[i])
+    }
+}
+
+/// Il sistema `A x = b` in costruzione.
+pub struct Stamper {
+    pub a: Matrix,
+    pub b: Vec<f64>,
+}
+
+impl Stamper {
+    pub fn new(layout: &Layout) -> Self {
+        let mut s = Stamper {
+            a: Matrix::zeros(layout.size),
+            b: vec![0.0; layout.size],
+        };
+        for i in 0..layout.nodes {
+            s.a.add(i, i, GMIN);
+        }
+        s
+    }
+
+    /// Conduttanza `g` tra i nodi `n1` e `n2`.
+    pub fn conductance(&mut self, n1: NodeId, n2: NodeId, g: f64) {
+        let (v1, v2) = (Layout::var(n1), Layout::var(n2));
+        if let Some(i) = v1 {
+            self.a.add(i, i, g);
+        }
+        if let Some(j) = v2 {
+            self.a.add(j, j, g);
+        }
+        if let (Some(i), Some(j)) = (v1, v2) {
+            self.a.add(i, j, -g);
+            self.a.add(j, i, -g);
+        }
+    }
+
+    /// Generatore di corrente ideale che preleva `i` dal nodo `from` e la inietta nel nodo `to`.
+    pub fn current(&mut self, from: NodeId, to: NodeId, i: f64) {
+        if let Some(f) = Layout::var(from) {
+            self.b[f] -= i;
+        }
+        if let Some(t) = Layout::var(to) {
+            self.b[t] += i;
+        }
+    }
+
+    /// Ramo `k` tra `p` e `n`, con la corrente di ramo che entra in `p` ed esce da `n`
+    /// attraverso il componente. Equazione del ramo: `V(p) − V(n) − r·i = e`.
+    pub fn branch(&mut self, k: usize, p: NodeId, n: NodeId, r: f64, e: f64) {
+        if let Some(i) = Layout::var(p) {
+            self.a.add(i, k, 1.0);
+            self.a.add(k, i, 1.0);
+        }
+        if let Some(j) = Layout::var(n) {
+            self.a.add(j, k, -1.0);
+            self.a.add(k, j, -1.0);
+        }
+        if r != 0.0 {
+            self.a.add(k, k, -r);
+        }
+        self.b[k] += e;
+    }
+}
