@@ -33,8 +33,20 @@ cargo run --release -p electron-app   # avvia l'applicazione
 cargo test --workspace                # esegue i test
 ```
 
-Ogni push su GitHub compila l'app per macOS e Windows: gli eseguibili si scaricano dalla
-pagina della singola esecuzione in **Actions**, sotto **Artifacts**.
+## Scaricare l'app già pronta
+
+Ogni push su GitHub compila l'app. Nella scheda **Actions**, apri l'ultima esecuzione e
+scarica da **Artifacts**:
+
+- **ElectrON-macOS**: contiene `ElectrON-macOS.zip`. Aprilo e trascina `ElectrON.app` in
+  Applicazioni. Funziona sia sui Mac Apple Silicon sia su quelli Intel. L'app non è firmata
+  da uno sviluppatore Apple, quindi al primo avvio fai clic destro su `ElectrON.app` e
+  scegli **Apri**, oppure esegui
+  `xattr -dr com.apple.quarantine /Applications/ElectrON.app`.
+- **ElectrON-Windows**: `electron.exe`. Al primo avvio Windows SmartScreen può chiedere
+  conferma: scegli *Ulteriori informazioni* e poi *Esegui comunque*.
+
+Per creare l'app per Mac in locale: `./scripts/bundle-macos.sh`.
 
 ## Comandi
 

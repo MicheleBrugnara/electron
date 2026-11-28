@@ -34,12 +34,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
       - run: cargo build --release -p electron-app
-      - name: Carica l'eseguibile
-        if: matrix.os != 'ubuntu-latest'
+      - name: Carica l'eseguibile per Windows
+        if: matrix.os == 'windows-latest'
         uses: actions/upload-artifact@v4
         with:
-          name: electron-${{ runner.os }}
-          path: |
-            target/release/electron
-            target/release/electron.exe
-          if-no-files-found: ignore
+          name: ElectrON-Windows
+          path: target/release/electron.exe
+
+  app-macos:
+    name: ElectrON.app per macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: ./scripts/bundle-macos.sh
+      # Si carica lo zip creato con ditto: conserva i permessi di esecuzione e la firma,
+      # che andrebbero persi caricando direttamente la cartella ElectrON.app.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ElectrON-macOS
+          path: dist/ElectrON-macOS.zip
