@@ -89,6 +89,14 @@ impl Component {
             ComponentKind::OpAmp { .. } => {
                 &[Point::new(-3, 1), Point::new(-3, -1), Point::new(3, 0)]
             }
+            // Ingresso a sinistra, riferimento in basso, uscita a destra.
+            ComponentKind::Regulator { .. } => {
+                &[Point::new(-3, 0), Point::new(0, 2), Point::new(3, 0)]
+            }
+            // Ingresso a sinistra, uscita a destra, massa in basso.
+            ComponentKind::GateDriver { .. } => {
+                &[Point::new(-3, 0), Point::new(3, 0), Point::new(0, 2)]
+            }
             _ => &[Point::new(-HALF_LENGTH, 0), Point::new(HALF_LENGTH, 0)],
         };
         offsets

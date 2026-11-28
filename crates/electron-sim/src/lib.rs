@@ -189,6 +189,11 @@ pub fn transient(netlist: &Netlist, params: &TransientParams) -> Result<Transien
         .filter_map(|e| match &e.kind {
             ComponentKind::VoltageSource { waveform }
             | ComponentKind::CurrentSource { waveform } => Some(waveform.breakpoints(t_stop)),
+            ComponentKind::LogicOutput {
+                model,
+                frequency,
+                duty,
+            } => Some(model.waveform(*frequency, *duty).breakpoints(t_stop)),
             _ => None,
         })
         .flatten()

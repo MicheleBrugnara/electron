@@ -1,12 +1,14 @@
 //! Il cuore del simulatore: inserisce i componenti nel sistema MNA e lo risolve con
 //! Newton-Raphson quando ci sono componenti non lineari.
 
-use electron_core::{ComponentKind, DiodeModel, Element, Netlist, OpAmpModel};
+use electron_core::{
+    BjtModel, ComponentKind, DiodeModel, DriverModel, Element, Netlist, OpAmpModel, RegulatorModel,
+};
 
 use crate::devices;
 
 use crate::linalg;
-use crate::mna::{Layout, Stamper};
+use crate::mna::{Layout, Stamper, GMIN};
 use crate::SimError;
 
 /// Tensione termica kT/q a 27 °C (300,15 K), in volt.
@@ -91,13 +93,78 @@ fn inductor_companion(l: f64, h: f64, method: Integration, prev: ReactiveState) 
     }
 }
 
-/// Corrente e conduttanza differenziale del diodo (equazione di Shockley).
+/// Corrente e conduttanza differenziale del diodo (equazione di Shockley). Nei diodi Zener
+/// si aggiunge la conduzione inversa: `−Izt·(e^(−(V + Vz)/(nz·Vt)) − e^(−Vz/(nz·Vt)))`, che
+/// vale circa −Izt quando la tensione inversa è Vz ed è nulla a 0 V.
 pub fn diode_current(m: &DiodeModel, v: f64) -> (f64, f64) {
     let nvt = m.emission_coefficient * THERMAL_VOLTAGE;
     let e = (v / nvt).exp();
-    let id = m.saturation_current * (e - 1.0);
-    let gd = m.saturation_current / nvt * e;
+    let mut id = m.saturation_current * (e - 1.0);
+    let mut gd = m.saturation_current / nvt * e;
+    if m.is_zener() {
+        let nz = m.breakdown_emission * THERMAL_VOLTAGE;
+        let eb = (-(v + m.breakdown_voltage) / nz).exp();
+        let e0 = (-m.breakdown_voltage / nz).exp();
+        id -= m.breakdown_current * (eb - e0);
+        gd += m.breakdown_current / nz * eb;
+    }
     (id, gd)
+}
+
+/// Limitazione del passo di Newton per il diodo, in conduzione diretta e, negli Zener,
+/// nella zona di breakdown.
+fn limit_diode(m: &DiodeModel, v_new: f64, v_old: f64) -> f64 {
+    if m.is_zener() && v_new < 0.0 {
+        // Stessa limitazione della giunzione, sulla tensione "oltre il breakdown".
+        let bv = m.breakdown_voltage;
+        let u = limit_junction(
+            -(v_new + bv),
+            -(v_old + bv),
+            m.breakdown_current,
+            m.breakdown_emission,
+        );
+        -u - bv
+    } else {
+        limit_junction(v_new, v_old, m.saturation_current, m.emission_coefficient)
+    }
+}
+
+/// Minimo e massimo "smussati" (con una curva di larghezza `w` attorno al punto in cui gli
+/// argomenti si equivalgono), con la derivata rispetto al primo argomento.
+fn soft_min(a: f64, b: f64, w: f64) -> (f64, f64) {
+    let r = ((a - b).powi(2) + w * w).sqrt();
+    ((a + b - r) / 2.0, (1.0 - (a - b) / r) / 2.0)
+}
+
+fn soft_max(a: f64, b: f64, w: f64) -> (f64, f64) {
+    let r = ((a - b).powi(2) + w * w).sqrt();
+    ((a + b + r) / 2.0, (1.0 + (a - b) / r) / 2.0)
+}
+
+/// Tensione d'uscita a vuoto del regolatore (rispetto al riferimento) in funzione della
+/// tensione ingresso–riferimento `s`, con la derivata.
+pub fn regulator_target(m: &RegulatorModel, s: f64) -> (f64, f64) {
+    const W: f64 = 0.02;
+    let (u, du) = soft_max(s - m.dropout, 0.0, W);
+    // soft_min(u, Vset): derivata rispetto a u.
+    let (t, dt) = soft_min(u, m.output_voltage, W);
+    (t, dt * du)
+}
+
+/// Livello d'uscita a vuoto del driver di gate in funzione della tensione d'ingresso, con
+/// la derivata. La commutazione è una tangente iperbolica larga 50 mV.
+pub fn driver_level(m: &DriverModel, vin: f64) -> (f64, f64) {
+    const W: f64 = 0.05;
+    let t = ((vin - m.threshold) / W).tanh();
+    let (level, slope) = (
+        m.supply * (1.0 + t) / 2.0,
+        m.supply * (1.0 - t * t) / (2.0 * W),
+    );
+    if m.inverting {
+        (m.supply - level, -slope)
+    } else {
+        (level, slope)
+    }
 }
 
 /// Limitazione della tensione di giunzione tra due iterazioni (algoritmo "pnjlim" di SPICE).
@@ -144,9 +211,43 @@ pub fn validate(netlist: &Netlist) -> Result<(), SimError> {
                 return bad("l'induttanza deve essere maggiore di zero")
             }
             ComponentKind::Diode { model }
-                if !(model.saturation_current > 0.0 && model.emission_coefficient > 0.0) =>
+                if !(model.saturation_current > 0.0
+                    && model.emission_coefficient > 0.0
+                    && model.breakdown_voltage >= 0.0
+                    && (!model.is_zener() || model.breakdown_emission > 0.0)) =>
             {
                 return bad("i parametri del diodo devono essere positivi")
+            }
+            ComponentKind::Bjt {
+                model:
+                    BjtModel {
+                        darlington: Some(d),
+                        ..
+                    },
+            } if !(d.input_resistance >= 0.0 && d.r_be1 >= 0.0 && d.r_be2 >= 0.0) => {
+                return bad("le resistenze interne del Darlington non possono essere negative")
+            }
+            ComponentKind::Regulator { model }
+                if !(model.output_voltage > 0.0
+                    && model.dropout >= 0.0
+                    && model.quiescent_current >= 0.0
+                    && model.output_resistance >= 0.0) =>
+            {
+                return bad(
+                    "tensione d'uscita positiva, dropout, corrente e resistenza non negativi",
+                )
+            }
+            ComponentKind::LogicOutput {
+                model, frequency, ..
+            } if !(model.supply >= 0.0 && model.output_resistance >= 0.0 && frequency >= 0.0) => {
+                return bad(
+                    "alimentazione, resistenza d'uscita e frequenza non possono essere negative",
+                )
+            }
+            ComponentKind::GateDriver { model }
+                if !(model.supply > 0.0 && model.output_resistance >= 0.0) =>
+            {
+                return bad("l'alimentazione del driver deve essere positiva")
             }
             ComponentKind::Bjt { model }
                 if !(model.saturation_current > 0.0
@@ -187,6 +288,8 @@ fn is_nonlinear(e: &Element) -> bool {
             | ComponentKind::Bjt { .. }
             | ComponentKind::Mosfet { .. }
             | ComponentKind::OpAmp { .. }
+            | ComponentKind::Regulator { .. }
+            | ComponentKind::GateDriver { .. }
     )
 }
 
@@ -204,29 +307,103 @@ fn pin_voltages<const N: usize>(x: &[f64], e: &Element) -> [f64; N] {
     std::array::from_fn(|i| Layout::voltage(x, e.nodes[i]))
 }
 
+/// Registra se la limitazione ha cambiato la tensione proposta da Newton e restituisce
+/// la tensione limitata.
+fn note(limited: &mut bool, v_raw: f64, v: f64) -> f64 {
+    if (v - v_raw).abs() > VNTOL {
+        *limited = true;
+    }
+    v
+}
+
+/// Tensione di un'incognita (`None` è la massa).
+fn value(x: &[f64], var: Option<usize>) -> f64 {
+    var.map_or(0.0, |i| x[i])
+}
+
+/// Le incognite di tensione dei due transistor di un Darlington: (Q1, Q2), ciascuno come
+/// [collettore, base, emettitore].
+fn darlington_vars(
+    e: &Element,
+    layout: &Layout,
+    idx: usize,
+    rin: f64,
+) -> ([Option<usize>; 3], [Option<usize>; 3]) {
+    let [c, b, em] = [0, 1, 2].map(|i| Layout::var(e.nodes[i]));
+    let mid = layout.internal_of[idx].expect("nodo interno del Darlington");
+    let base = if rin > 0.0 { Some(mid + 1) } else { b };
+    ([c, base, Some(mid)], [c, Some(mid), em])
+}
+
 /// Tensioni di giunzione usate all'iterazione precedente (diodo: [Vd, –];
-/// BJT: [Vbe, Vbc] come in un NPN; MOSFET: [Vgs, –]).
-fn initial_junctions(netlist: &Netlist, x: &[f64]) -> Vec<[f64; 2]> {
+/// BJT: [Vbe, Vbc] come in un NPN, e per il Darlington anche quelle del secondo
+/// transistor; MOSFET: [Vgs, –]).
+fn initial_junctions(netlist: &Netlist, layout: &Layout, x: &[f64]) -> Vec<[f64; 4]> {
     netlist
         .elements
         .iter()
-        .map(|e| match &e.kind {
+        .enumerate()
+        .map(|(idx, e)| match &e.kind {
             ComponentKind::Diode { .. } => {
                 let [a, k] = pin_voltages::<2>(x, e);
-                [a - k, 0.0]
+                [a - k, 0.0, 0.0, 0.0]
             }
             ComponentKind::Bjt { model } => {
-                let [c, b, em] = pin_voltages::<3>(x, e);
                 let s = bjt_sign(model);
-                [s * (b - em), s * (b - c)]
+                let j = |v: [Option<usize>; 3]| {
+                    let [c, b, em] = v.map(|v| value(x, v));
+                    [s * (b - em), s * (b - c)]
+                };
+                match model.darlington {
+                    Some(d) => {
+                        let (q1, q2) = darlington_vars(e, layout, idx, d.input_resistance);
+                        let ([a, b], [c, dd]) = (j(q1), j(q2));
+                        [a, b, c, dd]
+                    }
+                    None => {
+                        let [a, b] = j([0, 1, 2].map(|i| Layout::var(e.nodes[i])));
+                        [a, b, 0.0, 0.0]
+                    }
+                }
             }
             ComponentKind::Mosfet { .. } => {
                 let [_, g, src] = pin_voltages::<3>(x, e);
-                [g - src, 0.0]
+                [g - src, 0.0, 0.0, 0.0]
             }
-            _ => [0.0, 0.0],
+            _ => [0.0; 4],
         })
         .collect()
+}
+
+/// Un transistor bipolare tra le incognite `vars` ([collettore, base, emettitore]):
+/// limita le giunzioni rispetto a `previous`, inserisce il modello linearizzato e
+/// restituisce le giunzioni usate e se la limitazione è intervenuta.
+fn stamp_bjt(
+    st: &mut Stamper,
+    model: &BjtModel,
+    x: &[f64],
+    vars: [Option<usize>; 3],
+    previous: Option<[f64; 2]>,
+) -> ([f64; 2], bool) {
+    let [vc, vb, ve] = vars.map(|v| value(x, v));
+    let s = bjt_sign(model);
+    let (raw_be, raw_bc) = (s * (vb - ve), s * (vb - vc));
+    let (be, bc) = match previous {
+        None => (raw_be, raw_bc),
+        Some([old_be, old_bc]) => {
+            let is = model.saturation_current;
+            (
+                limit_junction(raw_be, old_be, is, 1.0),
+                limit_junction(raw_bc, old_bc, is, 1.0),
+            )
+        }
+    };
+    let limited = (be - raw_be).abs() > VNTOL || (bc - raw_bc).abs() > VNTOL;
+    let t = devices::bjt(model, s * be, s * bc);
+    // Punto di linearizzazione coerente con le tensioni limitate.
+    let v0 = [vb - s * bc, vb, vb - s * be];
+    st.device_vars(vars, t.currents, t.g, v0);
+    ([be, bc], limited)
 }
 
 fn bjt_sign(m: &electron_core::BjtModel) -> f64 {
@@ -246,17 +423,11 @@ pub fn solve_point(
 ) -> Result<(Vec<f64>, usize), SimError> {
     let nonlinear = netlist.elements.iter().any(is_nonlinear);
     let mut x = guess.to_vec();
-    let mut junction = initial_junctions(netlist, &x);
+    let mut junction = initial_junctions(netlist, layout, &x);
 
     for iteration in 1..=MAX_ITERATIONS {
         let mut st = Stamper::new(layout);
         let mut limited = false;
-        let mut limit = |v_raw: f64, v: f64| {
-            if (v - v_raw).abs() > VNTOL {
-                limited = true;
-            }
-            v
-        };
         for (idx, e) in netlist.elements.iter().enumerate() {
             let a = e.nodes[0];
             let b = *e.nodes.get(1).unwrap_or(&0);
@@ -309,13 +480,11 @@ pub fn solve_point(
                     let v = if iteration == 1 {
                         v_raw
                     } else {
-                        let l = limit_junction(
+                        note(
+                            &mut limited,
                             v_raw,
-                            junction[idx][0],
-                            model.saturation_current,
-                            model.emission_coefficient,
-                        );
-                        limit(v_raw, l)
+                            limit_diode(model, v_raw, junction[idx][0]),
+                        )
                     };
                     junction[idx][0] = v;
                     let (id, gd) = diode_current(model, v);
@@ -324,22 +493,38 @@ pub fn solve_point(
                     st.current(a, b, id - gd * v);
                 }
                 ComponentKind::Bjt { model } => {
-                    let [vc, vb, ve] = pin_voltages::<3>(&x, e);
-                    let s = bjt_sign(model);
-                    let (raw_be, raw_bc) = (s * (vb - ve), s * (vb - vc));
-                    let (be, bc) = if iteration == 1 {
-                        (raw_be, raw_bc)
-                    } else {
-                        let is = model.saturation_current;
-                        let be = limit_junction(raw_be, junction[idx][0], is, 1.0);
-                        let bc = limit_junction(raw_bc, junction[idx][1], is, 1.0);
-                        (limit(raw_be, be), limit(raw_bc, bc))
+                    let prev = |k: usize| {
+                        (iteration > 1).then(|| [junction[idx][k], junction[idx][k + 1]])
                     };
-                    junction[idx] = [be, bc];
-                    let t = devices::bjt(model, s * be, s * bc);
-                    // Punto di linearizzazione coerente con le tensioni limitate.
-                    let v0 = [vb - s * bc, vb, vb - s * be];
-                    st.device(&e.nodes, t.currents, t.g, v0);
+                    match model.darlington {
+                        None => {
+                            let vars = [0, 1, 2].map(|i| Layout::var(e.nodes[i]));
+                            let (j, l) = stamp_bjt(&mut st, model, &x, vars, prev(0));
+                            junction[idx][..2].copy_from_slice(&j);
+                            limited |= l;
+                        }
+                        Some(d) => {
+                            let (q1, q2) = darlington_vars(e, layout, idx, d.input_resistance);
+                            let (p1, p2) = (prev(0), prev(2));
+                            let (j1, l1) = stamp_bjt(&mut st, model, &x, q1, p1);
+                            let (j2, l2) = stamp_bjt(&mut st, model, &x, q2, p2);
+                            junction[idx] = [j1[0], j1[1], j2[0], j2[1]];
+                            limited |= l1 || l2;
+                            // Resistenze interne e GMIN sui nodi interni.
+                            let b = Layout::var(e.nodes[1]);
+                            if d.input_resistance > 0.0 {
+                                st.conductance_vars(b, q1[1], 1.0 / d.input_resistance);
+                                st.conductance_vars(q1[1], None, GMIN);
+                            }
+                            if d.r_be1 > 0.0 {
+                                st.conductance_vars(q1[1], q1[2], 1.0 / d.r_be1);
+                            }
+                            if d.r_be2 > 0.0 {
+                                st.conductance_vars(q2[1], q2[2], 1.0 / d.r_be2);
+                            }
+                            st.conductance_vars(q1[2], None, GMIN);
+                        }
+                    }
                 }
                 ComponentKind::Mosfet { model } => {
                     let [vd, vg, vs] = pin_voltages::<3>(&x, e);
@@ -347,7 +532,11 @@ pub fn solve_point(
                     let vgs = if iteration == 1 {
                         raw
                     } else {
-                        limit(raw, devices::limit_gate(raw, junction[idx][0]))
+                        note(
+                            &mut limited,
+                            raw,
+                            devices::limit_gate(raw, junction[idx][0]),
+                        )
                     };
                     junction[idx][0] = vgs;
                     let v0 = [vd, vs + vgs, vs];
@@ -390,6 +579,42 @@ pub fn solve_point(
                     st.a.add(ko, ko, -model.output_resistance);
                     st.a.add(ko, ki, -dg);
                     st.b[ko] += g0 - dg * x[ki];
+                }
+                ComponentKind::Regulator { model } => {
+                    let (vin, vref, out) = (e.nodes[0], e.nodes[1], e.nodes[2]);
+                    let k = layout.branch_of[idx].expect("ramo del regolatore");
+                    // La corrente di ramo `i` entra dal terminale OUT (è negativa quando il
+                    // regolatore alimenta il carico) e arriva dal terminale IN.
+                    st.add(Layout::var(out), Some(k), 1.0);
+                    st.add(Layout::var(vin), Some(k), -1.0);
+                    // Corrente di riposo: entra da IN, esce dal riferimento.
+                    st.current(vin, vref, model.quiescent_current);
+                    // V(out) − V(ref) − Rout·i = f(V(in) − V(ref)), linearizzata.
+                    let s0 = Layout::voltage(&x, vin) - Layout::voltage(&x, vref);
+                    let (f0, df) = regulator_target(model, s0);
+                    st.add(Some(k), Layout::var(out), 1.0);
+                    st.add(Some(k), Layout::var(vref), -1.0 + df);
+                    st.add(Some(k), Layout::var(vin), -df);
+                    st.a.add(k, k, -model.output_resistance);
+                    st.b[k] += f0 - df * s0;
+                }
+                ComponentKind::LogicOutput {
+                    model,
+                    frequency,
+                    duty,
+                } => {
+                    let k = layout.branch_of[idx].expect("ramo dell'uscita digitale");
+                    let w = model.waveform(*frequency, *duty);
+                    st.branch(k, a, b, model.output_resistance, mode.source_value(&w));
+                }
+                ComponentKind::GateDriver { model } => {
+                    let (vin, out, gnd) = (e.nodes[0], e.nodes[1], e.nodes[2]);
+                    let k = layout.branch_of[idx].expect("ramo del driver");
+                    let s0 = Layout::voltage(&x, vin) - Layout::voltage(&x, gnd);
+                    let (f0, df) = driver_level(model, s0);
+                    st.branch(k, out, gnd, model.output_resistance, f0 - df * s0);
+                    st.add(Some(k), Layout::var(vin), -df);
+                    st.add(Some(k), Layout::var(gnd), df);
                 }
             }
         }
@@ -451,15 +676,41 @@ pub fn terminal_currents(
                 }
                 ComponentKind::CurrentSource { waveform } => two(-mode.source_value(waveform)),
                 ComponentKind::Diode { model } => two(diode_current(model, v).0),
-                ComponentKind::Bjt { model } => {
-                    let [vc, vb, ve] = pin_voltages::<3>(x, e);
-                    devices::bjt(model, vb - ve, vb - vc).currents.to_vec()
-                }
+                ComponentKind::Bjt { model } => match model.darlington {
+                    None => {
+                        let [vc, vb, ve] = pin_voltages::<3>(x, e);
+                        devices::bjt(model, vb - ve, vb - vc).currents.to_vec()
+                    }
+                    Some(d) => {
+                        let (q1, q2) = darlington_vars(e, layout, idx, d.input_resistance);
+                        let q = |vars: [Option<usize>; 3]| {
+                            let [vc, vb, ve] = vars.map(|v| value(x, v));
+                            devices::bjt(model, vb - ve, vb - vc).currents
+                        };
+                        let (t1, t2) = (q(q1), q(q2));
+                        let mut ie = t2[2];
+                        if d.r_be2 > 0.0 {
+                            ie += (value(x, q2[2]) - value(x, q2[1])) / d.r_be2;
+                        }
+                        let ic = t1[0] + t2[0];
+                        vec![ic, -(ic + ie), ie]
+                    }
+                },
                 ComponentKind::Mosfet { model } => devices::mosfet(model, pin_voltages::<3>(x, e))
                     .currents
                     .to_vec(),
                 ComponentKind::OpAmp { .. } => {
                     vec![0.0, 0.0, x[layout.branch_of[idx].expect("ramo")]]
+                }
+                ComponentKind::Regulator { model } => {
+                    let i = x[layout.branch_of[idx].expect("ramo")];
+                    let iq = model.quiescent_current;
+                    vec![-i + iq, -iq, i]
+                }
+                ComponentKind::LogicOutput { .. } => two(x[layout.branch_of[idx].expect("ramo")]),
+                ComponentKind::GateDriver { .. } => {
+                    let i = x[layout.branch_of[idx].expect("ramo")];
+                    vec![0.0, i, -i]
                 }
             }
         })

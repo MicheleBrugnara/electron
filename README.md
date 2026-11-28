@@ -3,7 +3,7 @@
 Simulatore di circuiti elettronici per imparare, ripassare e progettare con componenti reali.
 Applicazione desktop in Rust per macOS e Windows.
 
-![ElectrON con l'amplificatore a emettitore comune](docs/schermata-transistor.png)
+![ElectrON con il modello di progetto del MOSFET low-side](docs/schermata-modelli.png)
 
 ## Cosa fa oggi
 
@@ -12,13 +12,23 @@ Applicazione desktop in Rust per macOS e Windows.
 - **Multimetro**: passa con il mouse su un filo o su un componente per leggere V, I e P.
 - **Transitorio** con **oscilloscopio** a due canali (strumento Sonda).
 - **Componenti reali** dal catalogo, con i parametri dei datasheet:
-  - diodi 1N4148, 1N4007, 1N5819, LED;
-  - transistor BC547B, BC557B, 2N2222A, 2N3904, 2N3906;
-  - MOSFET 2N7000, IRLZ44N, IRF9540N;
+  - diodi 1N4148, 1N4007, 1N5408, 1N5819, SS34, LED;
+  - Zener BZX55C3V3, 1N4733A, 1N4742A;
+  - transistor BC547B, BC557B, 2N2222A, 2N3904, 2N3906, BD139, BD140, TIP31C;
+  - Darlington TIP120 e un canale dell'ULN2003;
+  - MOSFET 2N7000, IRLZ44N, IRF9540N, IRF540N, IRF3205, AO3400, Si2301;
   - op-amp LM358, TL072, NE5532 e op-amp ideale;
+  - regolatori AMS1117-3.3, MCP1700-3.3, LM7805, LM317;
+  - pin GPIO di ATmega328P, ESP32, RP2040, STM32F103 e il TXD dell'FT232RL (livelli e
+    resistenza d'uscita reali, fissi o in PWM);
+  - driver di gate TC4420 e TC4429;
   - valori standard E12/E24.
-- Il multimetro sui transistor mostra la **zona di funzionamento** (interdizione, attiva,
-  saturazione).
+- **Modelli di progetto** da inserire nello schema, ognuno con la sua scheda su come si
+  scelgono i valori: alimentazione 5 V → 3,3 V con LDO, LED su un GPIO, MOSFET low-side
+  da 3,3 V, relè con transistor, adattamento di livello, protezione con Zener, driver di
+  gate per MOSFET di potenza.
+- Il multimetro mostra la **zona di funzionamento** dei transistor, se un regolatore è in
+  dropout e se un pin del microcontrollore eroga più corrente di quella garantita.
 - **Schede di teoria** in italiano per ogni componente.
 - Salvataggio e apertura degli schemi (file `.electron`, testo leggibile).
 
@@ -27,7 +37,7 @@ Applicazione desktop in Rust per macOS e Windows.
 | Crate | Contenuto |
 | --- | --- |
 | `electron-core` | Modello del circuito, schema, netlist, catalogo, unità, file |
-| `electron-sim` | Motore MNA: DC con Newton-Raphson, transitorio con trapezi ed Eulero; modelli di diodo, BJT (Ebers-Moll), MOSFET (livello 1), op-amp |
+| `electron-sim` | Motore MNA: DC con Newton-Raphson, transitorio con trapezi ed Eulero; modelli di diodo e Zener, BJT (Ebers-Moll) e Darlington, MOSFET (livello 1), op-amp, regolatori, uscite digitali, driver di gate |
 | `electron-learn` | Schede di teoria in Markdown |
 | `electron-app` | Interfaccia grafica con Iced (eseguibile `electron`) |
 

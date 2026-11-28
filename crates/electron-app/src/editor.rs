@@ -87,6 +87,9 @@ pub fn component_at(components: &[Component], x: f32, y: f32) -> Option<&Compone
                 ComponentKind::Ground => (-1.0, 1.0, -0.3, 1.8),
                 ComponentKind::Bjt { .. } | ComponentKind::Mosfet { .. } => (-1.6, 1.6, -1.8, 1.8),
                 ComponentKind::OpAmp { .. } => (-2.6, 2.6, -2.1, 2.1),
+                ComponentKind::Regulator { .. } | ComponentKind::GateDriver { .. } => {
+                    (-2.6, 2.6, -1.6, 1.8)
+                }
                 _ => (-1.6, 1.6, -1.1, 1.1),
             };
             (x0..=x1).contains(&lx) && (y0..=y1).contains(&ly)
