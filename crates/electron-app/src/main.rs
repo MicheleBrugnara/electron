@@ -1,0 +1,941 @@
+//! ElectrON: simulatore di circuiti per imparare e progettare.
+
+mod editor;
+mod examples;
+mod parts;
+mod scope;
+mod symbols;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use iced::keyboard::{self, key::Named, Key};
+use iced::widget::{
+    button, canvas, column, container, markdown, pick_list, row, scrollable, space, text,
+    text_input, Column,
+};
+use iced::{event, Alignment, Color, Element, Length, Subscription, Task, Theme};
+
+use electron_core::units::{format_si, parse_si};
+use electron_core::{
+    catalog, file, ComponentId, ComponentKind, Netlist, NodeId, Point as GridPoint, Rotation,
+    Schematic, Waveform,
+};
+use electron_sim::{OperatingPoint, Transient, TransientParams};
+
+use parts::PartKind;
+
+fn main() -> iced::Result {
+    iced::application(App::new, App::update, App::view)
+        .title(App::title)
+        .theme(Theme::TokyoNight)
+        .subscription(App::subscription)
+        .window_size((1360.0, 860.0))
+        .antialiasing(true)
+        .run()
+}
+
+/// Lo strumento attivo nell'editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Select,
+    Wire,
+    Probe,
+    Place(PartKind),
+}
+
+/// Il contenuto del pannello di destra.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Panel {
+    Properties,
+    Theory,
+}
+
+/// Le forme d'onda selezionabili per un generatore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaveKind {
+    Dc,
+    Sine,
+    Square,
+}
+
+impl WaveKind {
+    const ALL: [WaveKind; 3] = [WaveKind::Dc, WaveKind::Sine, WaveKind::Square];
+
+    fn of(w: &Waveform) -> WaveKind {
+        match w {
+            Waveform::Dc(_) => WaveKind::Dc,
+            Waveform::Sine { .. } => WaveKind::Sine,
+            Waveform::Square { .. } => WaveKind::Square,
+        }
+    }
+
+    /// Nuova forma d'onda che conserva, dove ha senso, il valore attuale.
+    fn convert(self, w: &Waveform) -> Waveform {
+        let level = match *w {
+            Waveform::Dc(v) => v,
+            Waveform::Sine { amplitude, .. } => amplitude,
+            Waveform::Square { high, .. } => high,
+        };
+        match self {
+            WaveKind::Dc => Waveform::Dc(level),
+            WaveKind::Sine => Waveform::Sine {
+                offset: 0.0,
+                amplitude: level,
+                frequency: 50.0,
+                phase_deg: 0.0,
+            },
+            WaveKind::Square => Waveform::Square {
+                low: 0.0,
+                high: level,
+                frequency: 1e3,
+                duty: 0.5,
+            },
+        }
+    }
+}
+
+impl std::fmt::Display for WaveKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            WaveKind::Dc => "Continua (DC)",
+            WaveKind::Sine => "Sinusoidale",
+            WaveKind::Square => "Onda quadra",
+        })
+    }
+}
+
+/// Un diodo del catalogo, per il menu a tendina.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiodeChoice {
+    index: usize,
+    code: &'static str,
+}
+
+impl std::fmt::Display for DiodeChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    SelectTool(Tool),
+    Pressed {
+        snapped: GridPoint,
+        exact: (f32, f32),
+    },
+    Dragged(GridPoint),
+    Released,
+    Cancel,
+    Rotate,
+    Delete,
+    FieldChanged(usize, String),
+    DiodeChosen(DiodeChoice),
+    WaveChosen(WaveKind),
+    TStop(String),
+    TStep(String),
+    RunTransient,
+    New,
+    Open,
+    Opened(Option<(PathBuf, String)>),
+    Save,
+    SavedTo(Option<PathBuf>),
+    LoadExample(usize),
+    ShowPanel(Panel),
+    ShowSheet(&'static str),
+    Link(markdown::Uri),
+}
+
+pub struct App {
+    schematic: Schematic,
+    tool: Tool,
+    place_rotation: Rotation,
+    selected: Option<ComponentId>,
+    selected_wire: Option<usize>,
+    wire_start: Option<GridPoint>,
+    /// Componente trascinato e distanza tra il punto afferrato e il suo centro.
+    dragging: Option<(ComponentId, GridPoint)>,
+    moved: bool,
+    dc: Option<Result<(Netlist, OperatingPoint), String>>,
+    transient: Option<Result<(Netlist, Transient), String>>,
+    probes: Vec<GridPoint>,
+    t_stop: String,
+    t_step: String,
+    field_inputs: Vec<String>,
+    panel: Panel,
+    sheet_id: &'static str,
+    sheet_items: Vec<markdown::Item>,
+    file: Option<PathBuf>,
+    status: Option<String>,
+}
+
+impl App {
+    fn new() -> Self {
+        let mut app = App {
+            schematic: Schematic::new(),
+            tool: Tool::Select,
+            place_rotation: Rotation::R0,
+            selected: None,
+            selected_wire: None,
+            wire_start: None,
+            dragging: None,
+            moved: false,
+            dc: None,
+            transient: None,
+            probes: Vec::new(),
+            t_stop: "10m".into(),
+            t_step: "10u".into(),
+            field_inputs: Vec::new(),
+            panel: Panel::Properties,
+            sheet_id: "resistore",
+            sheet_items: Vec::new(),
+            file: None,
+            status: None,
+        };
+        app.load_example(1);
+        app
+    }
+
+    fn title(&self) -> String {
+        match &self.file {
+            Some(p) => format!(
+                "ElectrON · {}",
+                p.file_name()
+                    .map(|n| n.to_string_lossy())
+                    .unwrap_or_default()
+            ),
+            None => "ElectrON".into(),
+        }
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        event::listen_with(|event, status, _window| {
+            if status == event::Status::Captured {
+                return None;
+            }
+            let iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event
+            else {
+                return None;
+            };
+            match key.as_ref() {
+                Key::Character("s") if modifiers.command() => Some(Message::Save),
+                Key::Character("o") if modifiers.command() => Some(Message::Open),
+                Key::Character("r") => Some(Message::Rotate),
+                Key::Character("w") => Some(Message::SelectTool(Tool::Wire)),
+                Key::Character("p") => Some(Message::SelectTool(Tool::Probe)),
+                Key::Character("v") => Some(Message::SelectTool(Tool::Select)),
+                Key::Named(Named::Delete | Named::Backspace) => Some(Message::Delete),
+                Key::Named(Named::Escape) => Some(Message::Cancel),
+                _ => None,
+            }
+        })
+    }
+
+    // ---- Interrogazioni usate dall'editor ----
+
+    pub fn dc_ok(&self) -> Option<(&Netlist, &OperatingPoint)> {
+        match &self.dc {
+            Some(Ok((n, op))) => Some((n, op)),
+            _ => None,
+        }
+    }
+
+    fn node_in(netlist: &Netlist, schematic: &Schematic, p: GridPoint) -> Option<NodeId> {
+        if let Some(&n) = netlist.point_nodes.get(&p) {
+            return Some(n);
+        }
+        schematic
+            .wires
+            .iter()
+            .find(|w| w.contains(p))
+            .and_then(|w| netlist.point_nodes.get(&w.a).copied())
+    }
+
+    pub fn node_voltage_at(&self, p: GridPoint) -> Option<f64> {
+        let (n, op) = self.dc_ok()?;
+        Self::node_in(n, &self.schematic, p).map(|node| op.voltage(node))
+    }
+
+    /// Quanti collegamenti arrivano in ogni punto (terminali, estremi e tratti dei fili).
+    pub fn connection_counts(&self) -> BTreeMap<GridPoint, usize> {
+        let mut counts: BTreeMap<GridPoint, usize> = BTreeMap::new();
+        for c in &self.schematic.components {
+            for p in c.pins() {
+                *counts.entry(p).or_default() += 1;
+            }
+        }
+        for w in &self.schematic.wires {
+            *counts.entry(w.a).or_default() += 1;
+            *counts.entry(w.b).or_default() += 1;
+        }
+        let points: Vec<GridPoint> = counts.keys().copied().collect();
+        for w in &self.schematic.wires {
+            for &p in &points {
+                if p != w.a && p != w.b && w.contains(p) {
+                    *counts.entry(p).or_default() += 2;
+                }
+            }
+        }
+        counts
+    }
+
+    /// Tensione, corrente e potenza di un componente, come le misurerebbe un multimetro.
+    pub fn component_reading(&self, id: ComponentId) -> Option<String> {
+        let (n, op) = self.dc_ok()?;
+        let (idx, e) = n
+            .elements
+            .iter()
+            .enumerate()
+            .find(|(_, e)| e.component == id)?;
+        let v = op.voltage(e.nodes[0]) - op.voltage(e.nodes[1]);
+        let i = op.element_currents[idx];
+        let p = v * i;
+        let power = if p < 0.0 {
+            format!("P = {} erogata", format_si(-p, "W"))
+        } else {
+            format!("P = {}", format_si(p, "W"))
+        };
+        Some(format!(
+            "{}\nV = {}\nI = {}\n{}",
+            e.name,
+            format_si(v, "V"),
+            format_si(i, "A"),
+            power
+        ))
+    }
+
+    // ---- Aggiornamento ----
+
+    /// Da chiamare dopo ogni modifica dello schema: ricalcola il punto di lavoro.
+    fn changed(&mut self) {
+        self.transient = None;
+        self.dc = match Netlist::from_schematic(&self.schematic) {
+            Ok(n) => Some(
+                electron_sim::operating_point(&n)
+                    .map(|op| (n, op))
+                    .map_err(|e| e.to_string()),
+            ),
+            Err(electron_core::NetlistError::Empty) => None,
+            Err(e) => Some(Err(e.to_string())),
+        };
+        self.refresh_fields();
+    }
+
+    fn refresh_fields(&mut self) {
+        self.field_inputs = self
+            .selected
+            .and_then(|id| self.schematic.component(id))
+            .map(|c| {
+                parts::fields(&c.kind)
+                    .iter()
+                    .map(|f| format_si(f.value, f.unit).replace(' ', ""))
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+
+    fn select(&mut self, id: Option<ComponentId>) {
+        self.selected = id;
+        self.selected_wire = None;
+        if let Some(c) = id.and_then(|id| self.schematic.component(id)) {
+            self.set_sheet(parts::sheet_for(&c.kind));
+        }
+        self.refresh_fields();
+    }
+
+    fn set_sheet(&mut self, id: &'static str) {
+        if let Some(s) = electron_learn::sheet(id) {
+            self.sheet_id = id;
+            self.sheet_items = markdown::parse(s.body).collect();
+        }
+    }
+
+    fn load_example(&mut self, i: usize) {
+        let ex = &examples::EXAMPLES[i];
+        self.schematic = (ex.build)();
+        self.t_stop = ex.t_stop.into();
+        self.t_step = ex.t_step.into();
+        self.probes = ex
+            .probes
+            .iter()
+            .map(|&(x, y)| GridPoint::new(x, y))
+            .collect();
+        self.file = None;
+        self.tool = Tool::Select;
+        self.wire_start = None;
+        self.select(None);
+        self.changed();
+        self.run_transient();
+        self.status = Some(format!("Esempio aperto: {}", ex.title));
+    }
+
+    fn run_transient(&mut self) {
+        let (Some(t_stop), Some(t_step)) = (parse_si(&self.t_stop), parse_si(&self.t_step)) else {
+            self.transient = Some(Err(
+                "Scrivi durata e passo come numeri, ad esempio 10m e 10u.".into(),
+            ));
+            return;
+        };
+        self.transient = Some(
+            Netlist::from_schematic(&self.schematic)
+                .map_err(|e| e.to_string())
+                .and_then(|n| {
+                    electron_sim::transient(&n, &TransientParams { t_stop, t_step })
+                        .map(|t| (n, t))
+                        .map_err(|e| e.to_string())
+                }),
+        );
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::SelectTool(tool) => {
+                self.tool = tool;
+                self.wire_start = None;
+                if matches!(tool, Tool::Place(_)) {
+                    self.place_rotation = Rotation::R0;
+                }
+            }
+            Message::Pressed { snapped, exact } => match self.tool {
+                Tool::Select => {
+                    let hit = editor::component_at(&self.schematic.components, exact.0, exact.1)
+                        .map(|c| (c.id, c.position));
+                    match hit {
+                        Some((id, pos)) => {
+                            self.select(Some(id));
+                            self.dragging =
+                                Some((id, GridPoint::new(snapped.x - pos.x, snapped.y - pos.y)));
+                            self.moved = false;
+                        }
+                        None => {
+                            self.select(None);
+                            self.selected_wire =
+                                editor::wire_at(&self.schematic.wires, exact.0, exact.1);
+                        }
+                    }
+                }
+                Tool::Place(kind) => {
+                    let id = self
+                        .schematic
+                        .add(kind.create(), snapped, self.place_rotation);
+                    self.select(Some(id));
+                    self.changed();
+                }
+                Tool::Wire => match self.wire_start {
+                    None => self.wire_start = Some(snapped),
+                    Some(start) if start == snapped => self.wire_start = None,
+                    Some(start) => {
+                        for (a, b) in editor::orthogonal(start, snapped) {
+                            self.schematic.add_wire(a, b);
+                        }
+                        // Se il filo termina su un terminale o su un altro filo, si chiude lì.
+                        let joins = self
+                            .connection_counts()
+                            .get(&snapped)
+                            .is_some_and(|&n| n >= 2);
+                        self.wire_start = if joins { None } else { Some(snapped) };
+                        self.changed();
+                    }
+                },
+                Tool::Probe => {
+                    if let Some(i) = self.probes.iter().position(|&p| p == snapped) {
+                        self.probes.remove(i);
+                    } else if self.connection_counts().contains_key(&snapped)
+                        || self.schematic.wires.iter().any(|w| w.contains(snapped))
+                    {
+                        if self.probes.len() == 2 {
+                            self.probes.remove(0);
+                        }
+                        self.probes.push(snapped);
+                    }
+                }
+            },
+            Message::Dragged(p) => {
+                if let Some((id, grab)) = self.dragging {
+                    if let Some(c) = self.schematic.component_mut(id) {
+                        let new = GridPoint::new(p.x - grab.x, p.y - grab.y);
+                        if c.position != new {
+                            c.position = new;
+                            self.moved = true;
+                        }
+                    }
+                }
+            }
+            Message::Released => {
+                if self.dragging.take().is_some() && self.moved {
+                    self.changed();
+                }
+            }
+            Message::Cancel => {
+                if self.wire_start.is_some() {
+                    self.wire_start = None;
+                } else if self.tool != Tool::Select {
+                    self.tool = Tool::Select;
+                } else {
+                    self.select(None);
+                }
+            }
+            Message::Rotate => {
+                if matches!(self.tool, Tool::Place(_)) {
+                    self.place_rotation = self.place_rotation.next();
+                } else if let Some(c) = self
+                    .selected
+                    .and_then(|id| self.schematic.component_mut(id))
+                {
+                    c.rotation = c.rotation.next();
+                    self.changed();
+                }
+            }
+            Message::Delete => {
+                if let Some(id) = self.selected.take() {
+                    self.schematic.remove(id);
+                    self.changed();
+                } else if let Some(i) = self.selected_wire.take() {
+                    self.schematic.wires.remove(i);
+                    self.changed();
+                }
+            }
+            Message::FieldChanged(i, value) => {
+                if let Some(slot) = self.field_inputs.get_mut(i) {
+                    *slot = value.clone();
+                }
+                if let (Some(v), Some(c)) = (
+                    parse_si(&value),
+                    self.selected
+                        .and_then(|id| self.schematic.component_mut(id)),
+                ) {
+                    parts::set_field(&mut c.kind, i, v);
+                    let inputs = std::mem::take(&mut self.field_inputs);
+                    self.changed();
+                    // Conserva il testo che si sta scrivendo.
+                    self.field_inputs = inputs;
+                }
+            }
+            Message::DiodeChosen(choice) => {
+                if let Some(c) = self
+                    .selected
+                    .and_then(|id| self.schematic.component_mut(id))
+                {
+                    c.kind = catalog::diodes()[choice.index].kind.clone();
+                    self.changed();
+                }
+            }
+            Message::WaveChosen(kind) => {
+                if let Some(c) = self
+                    .selected
+                    .and_then(|id| self.schematic.component_mut(id))
+                {
+                    if let ComponentKind::VoltageSource { waveform }
+                    | ComponentKind::CurrentSource { waveform } = &mut c.kind
+                    {
+                        *waveform = kind.convert(waveform);
+                    }
+                    self.changed();
+                }
+            }
+            Message::TStop(s) => self.t_stop = s,
+            Message::TStep(s) => self.t_step = s,
+            Message::RunTransient => self.run_transient(),
+            Message::New => {
+                self.schematic = Schematic::new();
+                self.probes.clear();
+                self.file = None;
+                self.select(None);
+                self.changed();
+                self.status = Some("Nuovo schema".into());
+            }
+            Message::Open => {
+                return Task::perform(
+                    async {
+                        let handle = rfd::AsyncFileDialog::new()
+                            .add_filter("Schema ElectrON", &["electron"])
+                            .pick_file()
+                            .await?;
+                        let path = handle.path().to_path_buf();
+                        let text = std::fs::read_to_string(&path).ok()?;
+                        Some((path, text))
+                    },
+                    Message::Opened,
+                );
+            }
+            Message::Opened(Some((path, text))) => match file::from_str(&text) {
+                Ok(s) => {
+                    self.schematic = s;
+                    self.probes.clear();
+                    self.status = Some(format!("Aperto {}", path.display()));
+                    self.file = Some(path);
+                    self.select(None);
+                    self.changed();
+                }
+                Err(e) => self.status = Some(e.to_string()),
+            },
+            Message::Opened(None) => {}
+            Message::Save => {
+                if let Some(path) = self.file.clone() {
+                    self.save_to(path);
+                } else {
+                    return Task::perform(
+                        async {
+                            rfd::AsyncFileDialog::new()
+                                .add_filter("Schema ElectrON", &["electron"])
+                                .set_file_name("schema.electron")
+                                .save_file()
+                                .await
+                                .map(|h| h.path().to_path_buf())
+                        },
+                        Message::SavedTo,
+                    );
+                }
+            }
+            Message::SavedTo(Some(path)) => self.save_to(path),
+            Message::SavedTo(None) => {}
+            Message::LoadExample(i) => self.load_example(i),
+            Message::ShowPanel(p) => self.panel = p,
+            Message::ShowSheet(id) => {
+                self.set_sheet(id);
+                self.panel = Panel::Theory;
+            }
+            Message::Link(_) => {}
+        }
+        Task::none()
+    }
+
+    fn save_to(&mut self, path: PathBuf) {
+        match file::save(&path, &self.schematic) {
+            Ok(()) => {
+                self.status = Some(format!("Salvato {}", path.display()));
+                self.file = Some(path);
+            }
+            Err(e) => self.status = Some(e.to_string()),
+        }
+    }
+
+    // ---- Interfaccia ----
+
+    fn view(&self) -> Element<'_, Message> {
+        let top = self.view_top_bar();
+        let left = self.view_palette();
+        let right = match self.panel {
+            Panel::Properties => self.view_properties(),
+            Panel::Theory => self.view_theory(),
+        };
+        let editor = canvas(editor::Editor { app: self })
+            .width(Length::Fill)
+            .height(Length::Fill);
+        let center = column![
+            self.view_banner(),
+            container(editor).width(Length::Fill).height(Length::Fill),
+            self.view_scope(),
+        ];
+        column![
+            top,
+            row![left, center.width(Length::Fill), right].height(Length::Fill)
+        ]
+        .into()
+    }
+
+    fn view_top_bar(&self) -> Element<'_, Message> {
+        let tool = |label: &'static str, t: Tool| {
+            let b = button(text(label).size(14))
+                .padding([6, 12])
+                .on_press(Message::SelectTool(t));
+            if self.tool == t {
+                b.style(button::primary)
+            } else {
+                b.style(button::secondary)
+            }
+        };
+        let bar = row![
+            text("ElectrON").size(20),
+            space::horizontal().width(16),
+            button(text("Nuovo").size(14))
+                .style(button::text)
+                .on_press(Message::New),
+            button(text("Apri…").size(14))
+                .style(button::text)
+                .on_press(Message::Open),
+            button(text("Salva").size(14))
+                .style(button::text)
+                .on_press(Message::Save),
+            space::horizontal().width(24),
+            tool("Seleziona (V)", Tool::Select),
+            tool("Filo (W)", Tool::Wire),
+            tool("Sonda (P)", Tool::Probe),
+            space::horizontal(),
+            text(self.status.clone().unwrap_or_default())
+                .size(13)
+                .style(text::secondary),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        container(bar)
+            .padding([8, 14])
+            .width(Length::Fill)
+            .style(container::dark)
+            .into()
+    }
+
+    fn view_palette(&self) -> Element<'_, Message> {
+        let mut col = Column::new().spacing(6).padding(12).width(210);
+        for (group, items) in PartKind::groups() {
+            col = col.push(text(group).size(12).style(text::secondary));
+            for kind in items {
+                let active = self.tool == Tool::Place(kind);
+                let b = button(text(kind.label()).size(14))
+                    .width(Length::Fill)
+                    .padding([5, 10])
+                    .on_press(Message::SelectTool(Tool::Place(kind)));
+                col = col.push(if active {
+                    b.style(button::primary)
+                } else {
+                    b.style(button::subtle)
+                });
+            }
+            col = col.push(space::vertical().height(6));
+        }
+        col = col.push(text("Esempi").size(12).style(text::secondary));
+        for (i, ex) in examples::EXAMPLES.iter().enumerate() {
+            col = col.push(
+                button(text(ex.title).size(13))
+                    .width(Length::Fill)
+                    .padding([5, 10])
+                    .style(button::text)
+                    .on_press(Message::LoadExample(i)),
+            );
+        }
+        col = col.push(space::vertical().height(10));
+        col = col.push(
+            text("R ruota · Canc elimina · Esc annulla\nTasto destro trascina la vista\nRotella per lo zoom")
+                .size(11)
+                .style(text::secondary),
+        );
+        container(scrollable(col))
+            .height(Length::Fill)
+            .style(container::rounded_box)
+            .into()
+    }
+
+    fn view_banner(&self) -> Element<'_, Message> {
+        let message = match &self.dc {
+            Some(Err(e)) => Some(e.clone()),
+            _ => None,
+        };
+        match message {
+            Some(m) => container(text(m).size(13))
+                .padding([6, 12])
+                .width(Length::Fill)
+                .style(container::danger)
+                .into(),
+            None => space().into(),
+        }
+    }
+
+    fn view_properties(&self) -> Element<'_, Message> {
+        let mut col = Column::new().spacing(10).padding(14).width(300);
+        let selected = self.selected.and_then(|id| self.schematic.component(id));
+        match selected {
+            None => {
+                col = col.push(text("Proprietà").size(18));
+                col = col.push(
+                    text(
+                        "Seleziona un componente per modificarne i valori. Passa con il mouse \
+                         su un filo o su un componente per leggere tensioni e correnti.",
+                    )
+                    .size(13)
+                    .style(text::secondary),
+                );
+                if let Some((_, op)) = self.dc_ok() {
+                    col = col.push(
+                        text(format!(
+                            "Punto di lavoro calcolato in {} iterazioni.",
+                            op.iterations
+                        ))
+                        .size(12)
+                        .style(text::secondary),
+                    );
+                }
+            }
+            Some(c) => {
+                col = col.push(text(format!("{} · {}", c.name, c.kind.display_name())).size(18));
+                match &c.kind {
+                    ComponentKind::Diode { model } => {
+                        let options: Vec<DiodeChoice> = catalog::diodes()
+                            .iter()
+                            .enumerate()
+                            .map(|(index, p)| DiodeChoice {
+                                index,
+                                code: p.code,
+                            })
+                            .collect();
+                        let current = parts::diode_code(model)
+                            .and_then(|code| options.iter().find(|o| o.code == code).cloned());
+                        let description = current
+                            .as_ref()
+                            .map(|o| catalog::diodes()[o.index].description)
+                            .unwrap_or("");
+                        col = col.push(text("Componente").size(12).style(text::secondary));
+                        col = col.push(
+                            pick_list(options, current, Message::DiodeChosen).width(Length::Fill),
+                        );
+                        col = col.push(text(description).size(12).style(text::secondary));
+                    }
+                    ComponentKind::VoltageSource { waveform }
+                    | ComponentKind::CurrentSource { waveform } => {
+                        col = col.push(text("Forma d'onda").size(12).style(text::secondary));
+                        col = col.push(
+                            pick_list(
+                                WaveKind::ALL,
+                                Some(WaveKind::of(waveform)),
+                                Message::WaveChosen,
+                            )
+                            .width(Length::Fill),
+                        );
+                    }
+                    _ => {}
+                }
+                for (i, f) in parts::fields(&c.kind).iter().enumerate() {
+                    let value = self.field_inputs.get(i).cloned().unwrap_or_default();
+                    let valid = parse_si(&value).is_some();
+                    col = col.push(
+                        text(format!("{} ({})", f.label, f.unit))
+                            .size(12)
+                            .style(text::secondary),
+                    );
+                    col = col.push(
+                        text_input("valore, es. 4k7", &value)
+                            .on_input(move |s| Message::FieldChanged(i, s))
+                            .padding(6)
+                            .style(move |theme: &Theme, status| {
+                                let mut s = text_input::default(theme, status);
+                                if !valid {
+                                    s.border.color = Color::from_rgb(0.9, 0.35, 0.35);
+                                }
+                                s
+                            }),
+                    );
+                }
+                if let Some(reading) = self.component_reading(c.id) {
+                    col = col.push(space::vertical().height(6));
+                    col = col.push(
+                        text("Multimetro (punto di lavoro DC)")
+                            .size(12)
+                            .style(text::secondary),
+                    );
+                    col = col.push(
+                        container(text(reading).size(14).font(iced::Font::MONOSPACE))
+                            .padding(10)
+                            .width(Length::Fill)
+                            .style(container::bordered_box),
+                    );
+                }
+                col = col.push(space::vertical().height(6));
+                col = col.push(
+                    row![
+                        button(text("Ruota (R)").size(13))
+                            .style(button::secondary)
+                            .on_press(Message::Rotate),
+                        button(text("Elimina").size(13))
+                            .style(button::danger)
+                            .on_press(Message::Delete),
+                    ]
+                    .spacing(8),
+                );
+                col = col.push(
+                    button(
+                        text(format!("Teoria: {}", c.kind.display_name().to_lowercase())).size(13),
+                    )
+                    .style(button::primary)
+                    .on_press(Message::ShowSheet(parts::sheet_for(&c.kind))),
+                );
+            }
+        }
+        col = col.push(space::vertical().height(10));
+        col = col.push(text("Schede di teoria").size(12).style(text::secondary));
+        for s in electron_learn::SHEETS {
+            col = col.push(
+                button(text(s.title).size(13))
+                    .style(button::text)
+                    .on_press(Message::ShowSheet(s.id)),
+            );
+        }
+        container(scrollable(col))
+            .height(Length::Fill)
+            .style(container::rounded_box)
+            .into()
+    }
+
+    fn view_theory(&self) -> Element<'_, Message> {
+        let header = row![button(text("← Proprietà").size(13))
+            .style(button::text)
+            .on_press(Message::ShowPanel(Panel::Properties)),];
+        let body = markdown::view(&self.sheet_items, Theme::TokyoNight).map(Message::Link);
+        container(
+            column![header, scrollable(container(body).padding(14))]
+                .spacing(4)
+                .padding(8),
+        )
+        .width(340)
+        .height(Length::Fill)
+        .style(container::rounded_box)
+        .into()
+    }
+
+    fn view_scope(&self) -> Element<'_, Message> {
+        let controls = row![
+            text("Transitorio").size(14),
+            text("durata").size(12).style(text::secondary),
+            text_input("10m", &self.t_stop)
+                .on_input(Message::TStop)
+                .on_submit(Message::RunTransient)
+                .width(80)
+                .padding(4),
+            text("passo").size(12).style(text::secondary),
+            text_input("10u", &self.t_step)
+                .on_input(Message::TStep)
+                .on_submit(Message::RunTransient)
+                .width(80)
+                .padding(4),
+            button(text("Avvia").size(13))
+                .style(button::primary)
+                .on_press(Message::RunTransient),
+            space::horizontal(),
+            text(match &self.transient {
+                Some(Ok((_, t))) => format!("{} campioni", t.time.len()),
+                Some(Err(e)) => e.clone(),
+                None => "Premi Avvia per simulare nel tempo".into(),
+            })
+            .size(12)
+            .style(text::secondary),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let (time, traces): (&[f64], Vec<scope::Trace>) = match &self.transient {
+            Some(Ok((n, t))) => (
+                &t.time,
+                self.probes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(ch, &p)| {
+                        let node = Self::node_in(n, &self.schematic, p)?;
+                        Some(scope::Trace {
+                            label: format!("CH{} ({}, {})", ch + 1, p.x, p.y),
+                            values: t.voltage_trace(node),
+                            color: editor::CHANNEL_COLORS[ch],
+                        })
+                    })
+                    .collect(),
+            ),
+            _ => (&[], Vec::new()),
+        };
+        let plot = canvas(scope::Scope { time, traces })
+            .width(Length::Fill)
+            .height(230);
+        container(column![controls, plot].spacing(6))
+            .padding(10)
+            .width(Length::Fill)
+            .style(container::rounded_box)
+            .into()
+    }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "electron-app"
+description = "Interfaccia grafica di ElectrON"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "electron"
+path = "src/main.rs"
+
+[dependencies]
+electron-core.workspace = true
+electron-sim.workspace = true
+electron-learn.workspace = true
+iced = { version = "0.14", features = ["canvas", "markdown", "tokio"] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }

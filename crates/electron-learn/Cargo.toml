@@ -1,0 +1,9 @@
+[package]
+name = "electron-learn"
+description = "Schede di teoria di ElectrON, in italiano"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
