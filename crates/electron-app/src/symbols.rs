@@ -183,6 +183,72 @@ pub fn draw(frame: &mut Frame, c: &Component, p: &Placement, color: Color, width
                 color,
             );
         }
+        ComponentKind::Bjt { model } => {
+            frame.stroke(&Path::circle(p.point(0.25, 0.0), 1.45 * p.unit), stroke());
+            frame.stroke(&p.line(-2.0, 0.0, -0.5, 0.0), stroke());
+            frame.stroke(
+                &p.line(-0.5, -0.9, -0.5, 0.9),
+                stroke().with_width(width * 1.6),
+            );
+            frame.stroke(&p.line(-0.5, -0.4, 1.0, -1.2), stroke());
+            frame.stroke(&p.line(1.0, -1.2, 1.0, -2.0), stroke());
+            frame.stroke(&p.line(-0.5, 0.4, 1.0, 1.2), stroke());
+            frame.stroke(&p.line(1.0, 1.2, 1.0, 2.0), stroke());
+            // Freccia sull'emettitore: uscente nell'NPN, entrante nel PNP.
+            let (dx, dy) = (1.5f32, 0.8f32);
+            let len = dx.hypot(dy);
+            let (ux, uy) = (dx / len, dy / len);
+            let (tip_t, dir) = match model.polarity {
+                electron_core::BjtPolarity::Npn => (0.85, 1.0),
+                electron_core::BjtPolarity::Pnp => (0.2, -1.0),
+            };
+            let tip = (-0.5 + tip_t * dx, 0.4 + tip_t * dy);
+            let back = (tip.0 - dir * 0.5 * ux, tip.1 - dir * 0.5 * uy);
+            let (nx, ny) = (-uy * 0.25, ux * 0.25);
+            frame.fill(
+                &p.polygon(&[tip, (back.0 + nx, back.1 + ny), (back.0 - nx, back.1 - ny)]),
+                color,
+            );
+        }
+        ComponentKind::Mosfet { model } => {
+            frame.stroke(&Path::circle(p.point(0.25, 0.0), 1.45 * p.unit), stroke());
+            frame.stroke(&p.line(-2.0, 0.0, -0.75, 0.0), stroke());
+            frame.stroke(&p.line(-0.75, -0.8, -0.75, 0.8), stroke());
+            for (y0, y1) in [(-0.95, -0.45), (-0.25, 0.25), (0.45, 0.95)] {
+                frame.stroke(
+                    &p.line(-0.35, y0, -0.35, y1),
+                    stroke().with_width(width * 1.4),
+                );
+            }
+            frame.stroke(&p.line(-0.35, -0.7, 1.0, -0.7), stroke());
+            frame.stroke(&p.line(1.0, -0.7, 1.0, -2.0), stroke());
+            frame.stroke(&p.line(-0.35, 0.7, 1.0, 0.7), stroke());
+            frame.stroke(&p.line(1.0, 0.7, 1.0, 2.0), stroke());
+            frame.stroke(&p.line(-0.35, 0.0, 1.0, 0.0), stroke());
+            frame.stroke(&p.line(1.0, 0.0, 1.0, 0.7), stroke());
+            // Freccia sul substrato: verso il canale nel canale N, verso l'esterno nel P.
+            let (tip, back) = match model.channel {
+                electron_core::MosChannel::N => (-0.25, 0.3),
+                electron_core::MosChannel::P => (0.4, -0.15),
+            };
+            frame.fill(
+                &p.polygon(&[(tip, 0.0), (back, -0.22), (back, 0.22)]),
+                color,
+            );
+        }
+        ComponentKind::OpAmp { .. } => {
+            frame.stroke(
+                &p.polygon(&[(-2.0, -2.0), (-2.0, 2.0), (2.2, 0.0)]),
+                stroke(),
+            );
+            frame.stroke(&p.line(-3.0, -1.0, -2.0, -1.0), stroke());
+            frame.stroke(&p.line(-3.0, 1.0, -2.0, 1.0), stroke());
+            frame.stroke(&p.line(2.2, 0.0, 3.0, 0.0), stroke());
+            // "−" sull'ingresso invertente, "+" su quello non invertente.
+            frame.stroke(&p.line(-1.75, -1.0, -1.25, -1.0), stroke());
+            frame.stroke(&p.line(-1.75, 1.0, -1.25, 1.0), stroke());
+            frame.stroke(&p.line(-1.5, 0.75, -1.5, 1.25), stroke());
+        }
         ComponentKind::Diode { .. } => {
             frame.stroke(&p.line(-2.0, 0.0, -0.6, 0.0), stroke());
             frame.stroke(&p.line(0.6, 0.0, 2.0, 0.0), stroke());
@@ -200,9 +266,35 @@ pub fn label(frame: &mut Frame, c: &Component, p: &Placement, lines: &[String], 
     if matches!(c.kind, ComponentKind::Ground) {
         return;
     }
+    let size = (0.62 * p.unit).clamp(9.0, 16.0);
+    // Componenti a tre terminali: etichetta in alto a destra, fuori dal simbolo.
+    if matches!(
+        c.kind,
+        ComponentKind::Bjt { .. } | ComponentKind::Mosfet { .. } | ComponentKind::OpAmp { .. }
+    ) {
+        let extent = if matches!(c.kind, ComponentKind::OpAmp { .. }) {
+            2.2
+        } else {
+            1.8
+        };
+        for (i, line) in lines.iter().enumerate() {
+            frame.fill_text(Text {
+                content: line.clone(),
+                position: Point::new(
+                    p.center.x + extent * p.unit,
+                    p.center.y - extent * p.unit + i as f32 * size * 1.25,
+                ),
+                color,
+                size: size.into(),
+                align_x: iced::widget::text::Alignment::Left,
+                align_y: iced::alignment::Vertical::Center,
+                ..Text::default()
+            });
+        }
+        return;
+    }
     // Sopra il simbolo se orizzontale, a destra se verticale.
     let vertical = matches!(c.rotation, Rotation::R90 | Rotation::R270);
-    let size = (0.62 * p.unit).clamp(9.0, 16.0);
     for (i, line) in lines.iter().enumerate() {
         let (pos, align) = if vertical {
             (

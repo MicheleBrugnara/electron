@@ -10,13 +10,14 @@
 //! terminale 0** e attraversa il componente. Per un generatore di tensione che eroga
 //! potenza questa corrente è quindi negativa.
 
+pub mod devices;
 pub mod engine;
 pub mod linalg;
 pub mod mna;
 
 use electron_core::{ComponentKind, Netlist, NodeId};
 
-use engine::{Integration, Mode, ReactiveState};
+use engine::{Integration, Mode};
 use mna::Layout;
 
 /// Errori della simulazione, con messaggi pensati per chi sta imparando.
@@ -44,8 +45,9 @@ pub enum SimError {
 pub struct OperatingPoint {
     /// Tensione di ogni nodo, indicizzata per [`NodeId`]. La posizione 0 (massa) vale 0.
     pub node_voltages: Vec<f64>,
-    /// Corrente che entra dal terminale 0 di ogni elemento, nell'ordine della netlist.
-    pub element_currents: Vec<f64>,
+    /// Per ogni elemento (nell'ordine della netlist), la corrente che entra in ciascuno dei
+    /// suoi terminali.
+    pub terminal_currents: Vec<Vec<f64>>,
     /// Iterazioni di Newton-Raphson usate (1 per i circuiti lineari).
     pub iterations: usize,
 }
@@ -53,6 +55,11 @@ pub struct OperatingPoint {
 impl OperatingPoint {
     pub fn voltage(&self, node: NodeId) -> f64 {
         self.node_voltages[node]
+    }
+
+    /// Corrente che entra dal terminale 0 di un elemento (per i bipoli, "la" corrente).
+    pub fn current(&self, element: usize) -> f64 {
+        self.terminal_currents[element][0]
     }
 }
 
@@ -70,31 +77,40 @@ fn node_voltages(netlist: &Netlist, x: &[f64]) -> Vec<f64> {
 pub fn operating_point(netlist: &Netlist) -> Result<OperatingPoint, SimError> {
     engine::validate(netlist)?;
     let layout = Layout::new(netlist);
+    let (x, iterations) = dc_solution(netlist, &layout)?;
+    Ok(OperatingPoint {
+        node_voltages: node_voltages(netlist, &x),
+        terminal_currents: engine::terminal_currents(
+            netlist,
+            &layout,
+            &x,
+            Mode::Dc { source_scale: 1.0 },
+        ),
+        iterations,
+    })
+}
+
+/// Vettore completo delle incognite nel punto di lavoro.
+fn dc_solution(netlist: &Netlist, layout: &Layout) -> Result<(Vec<f64>, usize), SimError> {
     let zero = vec![0.0; layout.size];
     let full = Mode::Dc { source_scale: 1.0 };
-
-    let (x, iterations) = match engine::solve_point(netlist, &layout, full, &zero) {
-        Ok(r) => r,
+    match engine::solve_point(netlist, layout, full, &zero) {
+        Ok(r) => Ok(r),
         Err(SimError::NoConvergence) => {
             let mut x = zero;
             let mut total = 0;
-            for step in 1..=10 {
+            for step in 1..=20 {
                 let mode = Mode::Dc {
-                    source_scale: step as f64 / 10.0,
+                    source_scale: step as f64 / 20.0,
                 };
-                let (xs, it) = engine::solve_point(netlist, &layout, mode, &x)?;
+                let (xs, it) = engine::solve_point(netlist, layout, mode, &x)?;
                 x = xs;
                 total += it;
             }
-            (x, total)
+            Ok((x, total))
         }
-        Err(e) => return Err(e),
-    };
-    Ok(OperatingPoint {
-        node_voltages: node_voltages(netlist, &x),
-        element_currents: engine::element_currents(netlist, &layout, &x, full),
-        iterations,
-    })
+        Err(e) => Err(e),
+    }
 }
 
 /// Parametri dell'analisi nel tempo.
@@ -116,8 +132,8 @@ pub struct Transient {
     pub time: Vec<f64>,
     /// Per ogni istante, la tensione di ogni nodo (come in [`OperatingPoint::node_voltages`]).
     pub node_voltages: Vec<Vec<f64>>,
-    /// Per ogni istante, la corrente di ogni elemento.
-    pub element_currents: Vec<Vec<f64>>,
+    /// Per ogni istante, le correnti dei terminali di ogni elemento.
+    pub terminal_currents: Vec<Vec<Vec<f64>>>,
 }
 
 impl Transient {
@@ -126,9 +142,17 @@ impl Transient {
         self.node_voltages.iter().map(|v| v[node]).collect()
     }
 
-    /// Andamento nel tempo della corrente di un elemento.
+    /// Andamento nel tempo della corrente che entra dal terminale 0 di un elemento.
     pub fn current_trace(&self, element: usize) -> Vec<f64> {
-        self.element_currents.iter().map(|i| i[element]).collect()
+        self.terminal_trace(element, 0)
+    }
+
+    /// Andamento nel tempo della corrente che entra in un terminale di un elemento.
+    pub fn terminal_trace(&self, element: usize, terminal: usize) -> Vec<f64> {
+        self.terminal_currents
+            .iter()
+            .map(|i| i[element][terminal])
+            .collect()
     }
 }
 
@@ -153,26 +177,10 @@ pub fn transient(netlist: &Netlist, params: &TransientParams) -> Result<Transien
     engine::validate(netlist)?;
     let layout = Layout::new(netlist);
 
-    let op = operating_point(netlist)?;
-    let mut x: Vec<f64> = vec![0.0; layout.size];
-    x[..layout.nodes].copy_from_slice(&op.node_voltages[1..]);
-    for (idx, k) in layout.branch_of.iter().enumerate() {
-        if let Some(k) = k {
-            x[*k] = op.element_currents[idx];
-        }
-    }
-    let state_from = |x: &[f64], currents: &[f64]| -> Vec<ReactiveState> {
-        netlist
-            .elements
-            .iter()
-            .zip(currents)
-            .map(|(e, &i)| ReactiveState {
-                voltage: Layout::voltage(x, e.nodes[0]) - Layout::voltage(x, e.nodes[1]),
-                current: i,
-            })
-            .collect()
-    };
-    let mut state = state_from(&x, &op.element_currents);
+    let (mut x, _) = dc_solution(netlist, &layout)?;
+    let dc = Mode::Dc { source_scale: 1.0 };
+    let currents0 = engine::terminal_currents(netlist, &layout, &x, dc);
+    let mut state = engine::reactive_state(netlist, &layout, &x, &currents0);
 
     // Istanti in cui un ingresso cambia bruscamente.
     let mut breakpoints: Vec<f64> = netlist
@@ -191,8 +199,8 @@ pub fn transient(netlist: &Netlist, params: &TransientParams) -> Result<Transien
 
     let mut out = Transient {
         time: vec![0.0],
-        node_voltages: vec![op.node_voltages.clone()],
-        element_currents: vec![op.element_currents.clone()],
+        node_voltages: vec![node_voltages(netlist, &x)],
+        terminal_currents: vec![currents0],
     };
     let mut t = 0.0;
     let mut method = Integration::BackwardEuler;
@@ -237,13 +245,13 @@ pub fn transient(netlist: &Netlist, params: &TransientParams) -> Result<Transien
             method,
             previous: &state,
         };
-        let currents = engine::element_currents(netlist, &layout, &x_new, mode);
-        state = state_from(&x_new, &currents);
+        let currents = engine::terminal_currents(netlist, &layout, &x_new, mode);
+        state = engine::reactive_state(netlist, &layout, &x_new, &currents);
         t += h_used;
         x = x_new;
         out.time.push(t);
         out.node_voltages.push(node_voltages(netlist, &x));
-        out.element_currents.push(currents);
+        out.terminal_currents.push(currents);
 
         method = if hits_breakpoint || halvings > 0 {
             Integration::BackwardEuler

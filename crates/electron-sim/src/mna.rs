@@ -23,6 +23,9 @@ pub struct Layout {
     pub nodes: usize,
     /// Per ogni elemento della netlist, l'indice della sua corrente di ramo (se ne ha una).
     pub branch_of: Vec<Option<usize>>,
+    /// Per ogni elemento, l'indice di una sua variabile interna (se ne ha una): per l'op-amp
+    /// è l'uscita "senza limiti", prima della saturazione.
+    pub internal_of: Vec<Option<usize>>,
     /// Numero totale di incognite.
     pub size: usize,
 }
@@ -31,20 +34,32 @@ impl Layout {
     pub fn new(netlist: &Netlist) -> Self {
         let nodes = netlist.node_count - 1;
         let mut next = nodes;
-        let branch_of = netlist
-            .elements
-            .iter()
-            .map(|e| match e.kind {
+        let mut branch_of = Vec::new();
+        let mut internal_of = Vec::new();
+        for e in &netlist.elements {
+            let mut take = || {
+                next += 1;
+                Some(next - 1)
+            };
+            match e.kind {
                 ComponentKind::VoltageSource { .. } | ComponentKind::Inductor { .. } => {
-                    next += 1;
-                    Some(next - 1)
+                    branch_of.push(take());
+                    internal_of.push(None);
                 }
-                _ => None,
-            })
-            .collect();
+                ComponentKind::OpAmp { .. } => {
+                    branch_of.push(take());
+                    internal_of.push(take());
+                }
+                _ => {
+                    branch_of.push(None);
+                    internal_of.push(None);
+                }
+            }
+        }
         Layout {
             nodes,
             branch_of,
+            internal_of,
             size: next,
         }
     }
@@ -104,6 +119,38 @@ impl Stamper {
         }
         if let Some(t) = Layout::var(to) {
             self.b[t] += i;
+        }
+    }
+
+    /// Aggiunge `v` all'elemento (riga, colonna) se entrambe le incognite esistono.
+    pub fn add(&mut self, row: Option<usize>, col: Option<usize>, v: f64) {
+        if let (Some(r), Some(c)) = (row, col) {
+            self.a.add(r, c, v);
+        }
+    }
+
+    /// Componente non lineare a più terminali, linearizzato attorno alle tensioni `v0`:
+    /// `I_i ≈ I_i(v0) + Σ_j g[i][j]·(V_j − V_j(v0))`, dove `I_i` è la corrente che entra
+    /// nel terminale `i`, cioè che esce dal nodo a cui è collegato.
+    pub fn device<const N: usize>(
+        &mut self,
+        nodes: &[NodeId],
+        currents: [f64; N],
+        g: [[f64; N]; N],
+        v0: [f64; N],
+    ) {
+        for i in 0..N {
+            let Some(row) = Layout::var(nodes[i]) else {
+                continue;
+            };
+            let mut rhs = currents[i];
+            for j in 0..N {
+                rhs -= g[i][j] * v0[j];
+                if let Some(col) = Layout::var(nodes[j]) {
+                    self.a.add(row, col, g[i][j]);
+                }
+            }
+            self.b[row] -= rhs;
         }
     }
 

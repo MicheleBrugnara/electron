@@ -64,8 +64,8 @@ fn partitore_di_tensione() {
     assert_close(op.voltage(1), 12.0, 1e-9, "V(1)");
     assert_close(op.voltage(2), 8.0, 1e-6, "V(2)");
     // Corrente: 4 mA. Nel generatore entra dal + quindi è negativa.
-    assert_close(op.element_currents[0], -4e-3, 1e-9, "I(V1)");
-    assert_close(op.element_currents[1], 4e-3, 1e-9, "I(R1)");
+    assert_close(op.current(0), -4e-3, 1e-9, "I(V1)");
+    assert_close(op.current(1), 4e-3, 1e-9, "I(R1)");
     assert_eq!(op.iterations, 1);
 }
 
@@ -93,7 +93,7 @@ fn ponte_di_wheatstone_bilanciato() {
     );
     let op = operating_point(&n).unwrap();
     assert_close(op.voltage(2), op.voltage(3), 1e-6, "V(2) − V(3)");
-    assert_close(op.element_currents[5], 0.0, 1e-9, "I(R centrale)");
+    assert_close(op.current(5), 0.0, 1e-9, "I(R centrale)");
 }
 
 #[test]
@@ -113,7 +113,7 @@ fn condensatore_aperto_e_induttore_in_corto_in_dc() {
     // L in corto: R1 e R2 in serie, V(2) = V(3) = 2,5 V.
     assert_close(op.voltage(2), 2.5, 1e-6, "V(2)");
     assert_close(op.voltage(3), 2.5, 1e-6, "V(3)");
-    assert_close(op.element_currents[3], 2.5e-3, 1e-9, "I(L)");
+    assert_close(op.current(3), 2.5e-3, 1e-9, "I(L)");
 }
 
 #[test]
@@ -128,7 +128,7 @@ fn diodo_in_conduzione() {
     assert!((0.55..0.8).contains(&vd), "caduta sul diodo {vd} V");
     // Verifica della legge di Kirchhoff: la corrente nel resistore è quella del diodo.
     let ir = (5.0 - vd) / 1e3;
-    assert_close(op.element_currents[2], ir, ir * 1e-3, "I(D)");
+    assert_close(op.current(2), ir, ir * 1e-3, "I(D)");
     assert!(op.iterations > 1);
 }
 
@@ -140,7 +140,7 @@ fn diodo_in_inversa() {
     );
     let op = operating_point(&n).unwrap();
     assert_close(op.voltage(2), -5.0, 1e-3, "V(2)");
-    assert!(op.element_currents[2].abs() < 1e-8);
+    assert!(op.current(2).abs() < 1e-8);
 }
 
 #[test]

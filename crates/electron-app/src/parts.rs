@@ -2,7 +2,7 @@
 
 use electron_core::catalog;
 use electron_core::units::format_si;
-use electron_core::{ComponentKind, DiodeModel, Waveform};
+use electron_core::{ComponentKind, Waveform};
 
 /// Un elemento della tavolozza.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +16,12 @@ pub enum PartKind {
     CurrentDc,
     /// Diodo del catalogo, per indice in [`catalog::diodes`].
     Diode(usize),
+    /// Transistor bipolare del catalogo, per indice in [`catalog::bjts`].
+    Bjt(usize),
+    /// MOSFET del catalogo, per indice in [`catalog::mosfets`].
+    Mosfet(usize),
+    /// Op-amp del catalogo, per indice in [`catalog::opamps`].
+    OpAmp(usize),
     Ground,
 }
 
@@ -30,6 +36,12 @@ impl PartKind {
             PartKind::VoltageSquare => "Onda quadra".into(),
             PartKind::CurrentDc => "Generatore di corrente".into(),
             PartKind::Diode(i) => catalog::diodes()[i].code.to_string(),
+            PartKind::Bjt(i) => catalog::bjts()[i].code.to_string(),
+            PartKind::Mosfet(i) => catalog::mosfets()[i].code.to_string(),
+            PartKind::OpAmp(i) => match catalog::opamps()[i].code {
+                "Ideale" => "Op-amp ideale".to_string(),
+                code => code.to_string(),
+            },
             PartKind::Ground => "Massa".into(),
         }
     }
@@ -63,6 +75,9 @@ impl PartKind {
                 waveform: Waveform::Dc(1e-3),
             },
             PartKind::Diode(i) => catalog::diodes()[i].kind.clone(),
+            PartKind::Bjt(i) => catalog::bjts()[i].kind.clone(),
+            PartKind::Mosfet(i) => catalog::mosfets()[i].kind.clone(),
+            PartKind::OpAmp(i) => catalog::opamps()[i].kind.clone(),
             PartKind::Ground => ComponentKind::Ground,
         }
     }
@@ -88,16 +103,33 @@ impl PartKind {
                 "Diodi",
                 (0..catalog::diodes().len()).map(PartKind::Diode).collect(),
             ),
+            (
+                "Transistor",
+                (0..catalog::bjts().len()).map(PartKind::Bjt).collect(),
+            ),
+            (
+                "MOSFET",
+                (0..catalog::mosfets().len())
+                    .map(PartKind::Mosfet)
+                    .collect(),
+            ),
+            (
+                "Amplificatori operazionali",
+                (0..catalog::opamps().len()).map(PartKind::OpAmp).collect(),
+            ),
         ]
     }
 }
 
-/// Sigla commerciale del diodo, se il modello corrisponde a uno del catalogo.
-pub fn diode_code(model: &DiodeModel) -> Option<&'static str> {
-    catalog::diodes().into_iter().find_map(|p| match p.kind {
-        ComponentKind::Diode { model: m } if m == *model => Some(p.code),
-        _ => None,
-    })
+/// I componenti del catalogo della stessa famiglia (diodi, transistor, MOSFET, op-amp).
+pub fn family(kind: &ComponentKind) -> Vec<catalog::Part> {
+    match kind {
+        ComponentKind::Diode { .. } => catalog::diodes(),
+        ComponentKind::Bjt { .. } => catalog::bjts(),
+        ComponentKind::Mosfet { .. } => catalog::mosfets(),
+        ComponentKind::OpAmp { .. } => catalog::opamps(),
+        _ => Vec::new(),
+    }
 }
 
 /// Un parametro numerico modificabile dal pannello delle proprietà.
@@ -112,6 +144,20 @@ pub fn fields(kind: &ComponentKind) -> Vec<Field> {
     let f = |label, unit, value| Field { label, unit, value };
     match kind {
         ComponentKind::Ground | ComponentKind::Diode { .. } => vec![],
+        ComponentKind::Bjt { model } => vec![
+            f("Guadagno β (BF)", "", model.beta_forward),
+            f("Tensione di Early", "V", model.early_voltage),
+        ],
+        ComponentKind::Mosfet { model } => vec![
+            f("Soglia |VTO|", "V", model.threshold),
+            f("Transconduttanza β", "A/V²", model.transconductance),
+        ],
+        ComponentKind::OpAmp { model } => vec![
+            f("Guadagno ad anello aperto", "", model.open_loop_gain),
+            f("Prodotto guadagno-banda", "Hz", model.gain_bandwidth),
+            f("Uscita massima", "V", model.v_out_max),
+            f("Uscita minima", "V", model.v_out_min),
+        ],
         ComponentKind::Resistor { resistance } => vec![f("Resistenza", "Ω", *resistance)],
         ComponentKind::Capacitor { capacitance } => vec![f("Capacità", "F", *capacitance)],
         ComponentKind::Inductor { inductance } => vec![f("Induttanza", "H", *inductance)],
@@ -154,6 +200,20 @@ pub fn fields(kind: &ComponentKind) -> Vec<Field> {
 pub fn set_field(kind: &mut ComponentKind, index: usize, value: f64) {
     match kind {
         ComponentKind::Ground | ComponentKind::Diode { .. } => {}
+        ComponentKind::Bjt { model } => match index {
+            0 => model.beta_forward = value,
+            _ => model.early_voltage = value,
+        },
+        ComponentKind::Mosfet { model } => match index {
+            0 => model.threshold = value,
+            _ => model.transconductance = value,
+        },
+        ComponentKind::OpAmp { model } => match index {
+            0 => model.open_loop_gain = value,
+            1 => model.gain_bandwidth = value,
+            2 => model.v_out_max = value,
+            _ => model.v_out_min = value,
+        },
         ComponentKind::Resistor { resistance } => *resistance = value,
         ComponentKind::Capacitor { capacitance } => *capacitance = value,
         ComponentKind::Inductor { inductance } => *inductance = value,
@@ -194,7 +254,13 @@ pub fn short_value(kind: &ComponentKind) -> String {
         ComponentKind::Resistor { resistance } => format_si(*resistance, "Ω"),
         ComponentKind::Capacitor { capacitance } => format_si(*capacitance, "F"),
         ComponentKind::Inductor { inductance } => format_si(*inductance, "H"),
-        ComponentKind::Diode { model } => diode_code(model).unwrap_or("Diodo").to_string(),
+        ComponentKind::Diode { .. }
+        | ComponentKind::Bjt { .. }
+        | ComponentKind::Mosfet { .. }
+        | ComponentKind::OpAmp { .. } => catalog::code_of(kind)
+            .map(|c| if c == "Ideale" { "ideale" } else { c })
+            .unwrap_or("personalizzato")
+            .to_string(),
         ComponentKind::VoltageSource { waveform } | ComponentKind::CurrentSource { waveform } => {
             let u = if matches!(kind, ComponentKind::VoltageSource { .. }) {
                 "V"
@@ -223,6 +289,9 @@ pub fn sheet_for(kind: &ComponentKind) -> &'static str {
         ComponentKind::Capacitor { .. } => "condensatore",
         ComponentKind::Inductor { .. } => "induttore",
         ComponentKind::Diode { .. } => "diodo",
+        ComponentKind::Bjt { .. } => "transistor",
+        ComponentKind::Mosfet { .. } => "mosfet",
+        ComponentKind::OpAmp { .. } => "opamp",
         _ => "generatori",
     }
 }

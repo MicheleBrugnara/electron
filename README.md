@@ -3,7 +3,7 @@
 Simulatore di circuiti elettronici per imparare, ripassare e progettare con componenti reali.
 Applicazione desktop in Rust per macOS e Windows.
 
-![ElectrON con l'esempio della carica di un condensatore](docs/schermata.png)
+![ElectrON con l'amplificatore a emettitore comune](docs/schermata-transistor.png)
 
 ## Cosa fa oggi
 
@@ -11,7 +11,14 @@ Applicazione desktop in Rust per macOS e Windows.
 - **Punto di lavoro DC** ricalcolato a ogni modifica, con i fili colorati in base alla tensione.
 - **Multimetro**: passa con il mouse su un filo o su un componente per leggere V, I e P.
 - **Transitorio** con **oscilloscopio** a due canali (strumento Sonda).
-- **Componenti reali**: diodi 1N4148, 1N4007, 1N5819, LED; valori standard E12/E24.
+- **Componenti reali** dal catalogo, con i parametri dei datasheet:
+  - diodi 1N4148, 1N4007, 1N5819, LED;
+  - transistor BC547B, BC557B, 2N2222A, 2N3904, 2N3906;
+  - MOSFET 2N7000, IRLZ44N, IRF9540N;
+  - op-amp LM358, TL072, NE5532 e op-amp ideale;
+  - valori standard E12/E24.
+- Il multimetro sui transistor mostra la **zona di funzionamento** (interdizione, attiva,
+  saturazione).
 - **Schede di teoria** in italiano per ogni componente.
 - Salvataggio e apertura degli schemi (file `.electron`, testo leggibile).
 
@@ -20,7 +27,7 @@ Applicazione desktop in Rust per macOS e Windows.
 | Crate | Contenuto |
 | --- | --- |
 | `electron-core` | Modello del circuito, schema, netlist, catalogo, unità, file |
-| `electron-sim` | Motore MNA: DC con Newton-Raphson, transitorio con trapezi ed Eulero |
+| `electron-sim` | Motore MNA: DC con Newton-Raphson, transitorio con trapezi ed Eulero; modelli di diodo, BJT (Ebers-Moll), MOSFET (livello 1), op-amp |
 | `electron-learn` | Schede di teoria in Markdown |
 | `electron-app` | Interfaccia grafica con Iced (eseguibile `electron`) |
 

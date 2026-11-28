@@ -1,7 +1,9 @@
 //! Il cuore del simulatore: inserisce i componenti nel sistema MNA e lo risolve con
 //! Newton-Raphson quando ci sono componenti non lineari.
 
-use electron_core::{ComponentKind, DiodeModel, Element, Netlist};
+use electron_core::{ComponentKind, DiodeModel, Element, Netlist, OpAmpModel};
+
+use crate::devices;
 
 use crate::linalg;
 use crate::mna::{Layout, Stamper};
@@ -98,17 +100,12 @@ pub fn diode_current(m: &DiodeModel, v: f64) -> (f64, f64) {
     (id, gd)
 }
 
-/// Tensione critica oltre la quale si limita il passo di Newton sulla giunzione.
-fn critical_voltage(m: &DiodeModel) -> f64 {
-    let nvt = m.emission_coefficient * THERMAL_VOLTAGE;
-    nvt * (nvt / (std::f64::consts::SQRT_2 * m.saturation_current)).ln()
-}
-
 /// Limitazione della tensione di giunzione tra due iterazioni (algoritmo "pnjlim" di SPICE).
-/// Senza di essa l'esponenziale del diodo fa divergere Newton-Raphson.
-fn limit_junction(v_new: f64, v_old: f64, m: &DiodeModel) -> f64 {
-    let nvt = m.emission_coefficient * THERMAL_VOLTAGE;
-    let vcrit = critical_voltage(m);
+/// Senza di essa l'esponenziale di diodi e transistor fa divergere Newton-Raphson.
+/// `is` è la corrente di saturazione, `n` il coefficiente di emissione.
+fn limit_junction(v_new: f64, v_old: f64, is: f64, n: f64) -> f64 {
+    let nvt = n * THERMAL_VOLTAGE;
+    let vcrit = nvt * (nvt / (std::f64::consts::SQRT_2 * is)).ln();
     if v_new > vcrit && (v_new - v_old).abs() > 2.0 * nvt {
         if v_old > 0.0 {
             let arg = 1.0 + (v_new - v_old) / nvt;
@@ -151,6 +148,32 @@ pub fn validate(netlist: &Netlist) -> Result<(), SimError> {
             {
                 return bad("i parametri del diodo devono essere positivi")
             }
+            ComponentKind::Bjt { model }
+                if !(model.saturation_current > 0.0
+                    && model.beta_forward > 0.0
+                    && model.beta_reverse > 0.0
+                    && model.early_voltage >= 0.0) =>
+            {
+                return bad("i parametri del transistor devono essere positivi")
+            }
+            ComponentKind::Mosfet { model }
+                if !(model.transconductance > 0.0
+                    && model.threshold >= 0.0
+                    && model.lambda >= 0.0) =>
+            {
+                return bad("i parametri del MOSFET devono essere positivi")
+            }
+            ComponentKind::OpAmp { model }
+                if !(model.open_loop_gain > 0.0
+                    && model.gain_bandwidth >= 0.0
+                    && model.output_resistance >= 0.0
+                    && model.v_out_max > model.v_out_min) =>
+            {
+                return bad(
+                    "guadagno positivo, banda e resistenza non negative, e uscita massima \
+                     maggiore della minima",
+                )
+            }
             _ => {}
         }
     }
@@ -158,7 +181,59 @@ pub fn validate(netlist: &Netlist) -> Result<(), SimError> {
 }
 
 fn is_nonlinear(e: &Element) -> bool {
-    matches!(e.kind, ComponentKind::Diode { .. })
+    matches!(
+        e.kind,
+        ComponentKind::Diode { .. }
+            | ComponentKind::Bjt { .. }
+            | ComponentKind::Mosfet { .. }
+            | ComponentKind::OpAmp { .. }
+    )
+}
+
+/// Costante di tempo del polo dominante dell'op-amp: τ = A0 / (2π·GBW).
+fn opamp_tau(m: &OpAmpModel) -> f64 {
+    if m.gain_bandwidth > 0.0 {
+        m.open_loop_gain / (2.0 * std::f64::consts::PI * m.gain_bandwidth)
+    } else {
+        0.0
+    }
+}
+
+/// Tensioni dei terminali di un elemento.
+fn pin_voltages<const N: usize>(x: &[f64], e: &Element) -> [f64; N] {
+    std::array::from_fn(|i| Layout::voltage(x, e.nodes[i]))
+}
+
+/// Tensioni di giunzione usate all'iterazione precedente (diodo: [Vd, –];
+/// BJT: [Vbe, Vbc] come in un NPN; MOSFET: [Vgs, –]).
+fn initial_junctions(netlist: &Netlist, x: &[f64]) -> Vec<[f64; 2]> {
+    netlist
+        .elements
+        .iter()
+        .map(|e| match &e.kind {
+            ComponentKind::Diode { .. } => {
+                let [a, k] = pin_voltages::<2>(x, e);
+                [a - k, 0.0]
+            }
+            ComponentKind::Bjt { model } => {
+                let [c, b, em] = pin_voltages::<3>(x, e);
+                let s = bjt_sign(model);
+                [s * (b - em), s * (b - c)]
+            }
+            ComponentKind::Mosfet { .. } => {
+                let [_, g, src] = pin_voltages::<3>(x, e);
+                [g - src, 0.0]
+            }
+            _ => [0.0, 0.0],
+        })
+        .collect()
+}
+
+fn bjt_sign(m: &electron_core::BjtModel) -> f64 {
+    match m.polarity {
+        electron_core::BjtPolarity::Npn => 1.0,
+        electron_core::BjtPolarity::Pnp => -1.0,
+    }
 }
 
 /// Risolve il circuito in un punto (DC o un passo nel tempo) partendo dalla stima `guess`.
@@ -171,20 +246,20 @@ pub fn solve_point(
 ) -> Result<(Vec<f64>, usize), SimError> {
     let nonlinear = netlist.elements.iter().any(is_nonlinear);
     let mut x = guess.to_vec();
-    // Tensioni di giunzione usate all'iterazione precedente, una per elemento.
-    let mut junction: Vec<f64> = netlist
-        .elements
-        .iter()
-        .map(|e| {
-            Layout::voltage(&x, e.nodes[0]) - Layout::voltage(&x, *e.nodes.get(1).unwrap_or(&0))
-        })
-        .collect();
+    let mut junction = initial_junctions(netlist, &x);
 
     for iteration in 1..=MAX_ITERATIONS {
         let mut st = Stamper::new(layout);
         let mut limited = false;
+        let mut limit = |v_raw: f64, v: f64| {
+            if (v - v_raw).abs() > VNTOL {
+                limited = true;
+            }
+            v
+        };
         for (idx, e) in netlist.elements.iter().enumerate() {
-            let (a, b) = (e.nodes[0], e.nodes[1]);
+            let a = e.nodes[0];
+            let b = *e.nodes.get(1).unwrap_or(&0);
             match &e.kind {
                 ComponentKind::Ground => {}
                 ComponentKind::Resistor { resistance } => st.conductance(a, b, 1.0 / resistance),
@@ -234,16 +309,87 @@ pub fn solve_point(
                     let v = if iteration == 1 {
                         v_raw
                     } else {
-                        limit_junction(v_raw, junction[idx], model)
+                        let l = limit_junction(
+                            v_raw,
+                            junction[idx][0],
+                            model.saturation_current,
+                            model.emission_coefficient,
+                        );
+                        limit(v_raw, l)
                     };
-                    if (v - v_raw).abs() > VNTOL {
-                        limited = true;
-                    }
-                    junction[idx] = v;
+                    junction[idx][0] = v;
                     let (id, gd) = diode_current(model, v);
                     st.conductance(a, b, gd);
                     // Linearizzazione: i ≈ gd·v + (id − gd·v).
                     st.current(a, b, id - gd * v);
+                }
+                ComponentKind::Bjt { model } => {
+                    let [vc, vb, ve] = pin_voltages::<3>(&x, e);
+                    let s = bjt_sign(model);
+                    let (raw_be, raw_bc) = (s * (vb - ve), s * (vb - vc));
+                    let (be, bc) = if iteration == 1 {
+                        (raw_be, raw_bc)
+                    } else {
+                        let is = model.saturation_current;
+                        let be = limit_junction(raw_be, junction[idx][0], is, 1.0);
+                        let bc = limit_junction(raw_bc, junction[idx][1], is, 1.0);
+                        (limit(raw_be, be), limit(raw_bc, bc))
+                    };
+                    junction[idx] = [be, bc];
+                    let t = devices::bjt(model, s * be, s * bc);
+                    // Punto di linearizzazione coerente con le tensioni limitate.
+                    let v0 = [vb - s * bc, vb, vb - s * be];
+                    st.device(&e.nodes, t.currents, t.g, v0);
+                }
+                ComponentKind::Mosfet { model } => {
+                    let [vd, vg, vs] = pin_voltages::<3>(&x, e);
+                    let raw = vg - vs;
+                    let vgs = if iteration == 1 {
+                        raw
+                    } else {
+                        limit(raw, devices::limit_gate(raw, junction[idx][0]))
+                    };
+                    junction[idx][0] = vgs;
+                    let v0 = [vd, vs + vgs, vs];
+                    let t = devices::mosfet(model, v0);
+                    st.device(&e.nodes, t.currents, t.g, v0);
+                }
+                ComponentKind::OpAmp { model } => {
+                    let (p, n, out) = (e.nodes[0], e.nodes[1], e.nodes[2]);
+                    let ki = layout.internal_of[idx].expect("variabile interna dell'op-amp");
+                    let ko = layout.branch_of[idx].expect("ramo d'uscita dell'op-amp");
+                    let a0 = model.open_loop_gain;
+                    // Polo dominante: y + τ·dy/dt = A0·(V+ − V−).
+                    let tau = opamp_tau(model);
+                    let (c, rhs) = match mode {
+                        Mode::Step {
+                            h,
+                            method,
+                            previous,
+                            ..
+                        } if tau > 0.0 => {
+                            let prev = previous[idx];
+                            match method {
+                                Integration::BackwardEuler => (tau / h, tau / h * prev.voltage),
+                                Integration::Trapezoidal => {
+                                    let c = 2.0 * tau / h;
+                                    (c, c * prev.voltage + prev.current)
+                                }
+                            }
+                        }
+                        _ => (0.0, 0.0),
+                    };
+                    st.a.add(ki, ki, 1.0 + c);
+                    st.add(Some(ki), Layout::var(p), -a0);
+                    st.add(Some(ki), Layout::var(n), a0);
+                    st.b[ki] += rhs;
+                    // Uscita: V(out) − Rout·i = limite(y), linearizzato attorno a y0.
+                    let (g0, dg) = devices::opamp_limit(model, x[ki]);
+                    st.add(Layout::var(out), Some(ko), 1.0);
+                    st.add(Some(ko), Layout::var(out), 1.0);
+                    st.a.add(ko, ko, -model.output_resistance);
+                    st.a.add(ko, ki, -dg);
+                    st.b[ko] += g0 - dg * x[ki];
                 }
             }
         }
@@ -268,19 +414,26 @@ pub fn solve_point(
     Err(SimError::NoConvergence)
 }
 
-/// Corrente che entra dal terminale 0 di ogni elemento, dato il vettore delle incognite.
-pub fn element_currents(netlist: &Netlist, layout: &Layout, x: &[f64], mode: Mode) -> Vec<f64> {
+/// Corrente che entra in ogni terminale di ogni elemento, dato il vettore delle incognite.
+pub fn terminal_currents(
+    netlist: &Netlist,
+    layout: &Layout,
+    x: &[f64],
+    mode: Mode,
+) -> Vec<Vec<f64>> {
     netlist
         .elements
         .iter()
         .enumerate()
         .map(|(idx, e)| {
-            let (a, b) = (e.nodes[0], e.nodes[1]);
+            let two = |i: f64| vec![i, -i];
+            let a = e.nodes[0];
+            let b = *e.nodes.get(1).unwrap_or(&0);
             let v = Layout::voltage(x, a) - Layout::voltage(x, b);
             match &e.kind {
-                ComponentKind::Ground => 0.0,
-                ComponentKind::Resistor { resistance } => v / resistance,
-                ComponentKind::Capacitor { capacitance } => match mode {
+                ComponentKind::Ground => vec![0.0],
+                ComponentKind::Resistor { resistance } => two(v / resistance),
+                ComponentKind::Capacitor { capacitance } => two(match mode {
                     Mode::Dc { .. } => 0.0,
                     Mode::Step {
                         h,
@@ -292,13 +445,53 @@ pub fn element_currents(netlist: &Netlist, layout: &Layout, x: &[f64], mode: Mod
                             capacitor_companion(*capacitance, h, method, previous[idx]);
                         geq * v - ihist
                     }
-                },
+                }),
                 ComponentKind::Inductor { .. } | ComponentKind::VoltageSource { .. } => {
-                    x[layout.branch_of[idx].expect("ramo")]
+                    two(x[layout.branch_of[idx].expect("ramo")])
                 }
-                ComponentKind::CurrentSource { waveform } => -mode.source_value(waveform),
-                ComponentKind::Diode { model } => diode_current(model, v).0,
+                ComponentKind::CurrentSource { waveform } => two(-mode.source_value(waveform)),
+                ComponentKind::Diode { model } => two(diode_current(model, v).0),
+                ComponentKind::Bjt { model } => {
+                    let [vc, vb, ve] = pin_voltages::<3>(x, e);
+                    devices::bjt(model, vb - ve, vb - vc).currents.to_vec()
+                }
+                ComponentKind::Mosfet { model } => devices::mosfet(model, pin_voltages::<3>(x, e))
+                    .currents
+                    .to_vec(),
+                ComponentKind::OpAmp { .. } => {
+                    vec![0.0, 0.0, x[layout.branch_of[idx].expect("ramo")]]
+                }
             }
+        })
+        .collect()
+}
+
+/// Stato dei componenti con memoria (condensatori, induttori, polo dell'op-amp) dopo un
+/// passo, da usare come "passo precedente" nel passo successivo.
+pub fn reactive_state(
+    netlist: &Netlist,
+    layout: &Layout,
+    x: &[f64],
+    currents: &[Vec<f64>],
+) -> Vec<ReactiveState> {
+    netlist
+        .elements
+        .iter()
+        .enumerate()
+        .map(|(idx, e)| match &e.kind {
+            ComponentKind::OpAmp { model } => {
+                let y = x[layout.internal_of[idx].expect("variabile interna")];
+                let vd = Layout::voltage(x, e.nodes[0]) - Layout::voltage(x, e.nodes[1]);
+                ReactiveState {
+                    voltage: y,
+                    current: model.open_loop_gain * vd - y,
+                }
+            }
+            _ => ReactiveState {
+                voltage: Layout::voltage(x, e.nodes[0])
+                    - Layout::voltage(x, *e.nodes.get(1).unwrap_or(&0)),
+                current: currents[idx][0],
+            },
         })
         .collect()
 }

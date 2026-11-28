@@ -1,6 +1,6 @@
 //! Circuiti d'esempio da aprire con un clic.
 
-use electron_core::{ComponentKind, DiodeModel, Point, Rotation, Schematic, Waveform};
+use electron_core::{ComponentKind, Point, Rotation, Schematic, Waveform};
 
 pub struct Example {
     pub title: &'static str,
@@ -34,7 +34,185 @@ pub const EXAMPLES: &[Example] = &[
         t_step: "20u",
         probes: &[(4, 4), (16, 4)],
     },
+    Example {
+        title: "LED comandato da un transistor",
+        build: led_switch,
+        t_stop: "4m",
+        t_step: "2u",
+        probes: &[(8, 14), (17, 12)],
+    },
+    Example {
+        title: "Amplificatore invertente (LM358)",
+        build: inverting_amp,
+        t_stop: "3m",
+        t_step: "2u",
+        probes: &[(4, 4), (20, 5)],
+    },
+    Example {
+        title: "Amplificatore a emettitore comune",
+        build: common_emitter,
+        t_stop: "3m",
+        t_step: "2u",
+        probes: &[(6, 8), (22, 5)],
+    },
 ];
+
+/// Un componente del catalogo, per sigla.
+fn part(list: Vec<electron_core::catalog::Part>, code: &str) -> ComponentKind {
+    list.into_iter()
+        .find(|p| p.code == code)
+        .map(|p| p.kind)
+        .unwrap_or_else(|| panic!("{code} non è nel catalogo"))
+}
+
+fn r(ohm: f64) -> ComponentKind {
+    ComponentKind::Resistor { resistance: ohm }
+}
+
+/// Collega in sequenza i punti con fili rettilinei.
+fn wires(s: &mut Schematic, points: &[(i32, i32)]) {
+    for w in points.windows(2) {
+        s.add_wire(Point::new(w[0].0, w[0].1), Point::new(w[1].0, w[1].1));
+    }
+}
+
+fn led_switch() -> Schematic {
+    use electron_core::catalog::{bjts, diodes};
+    let mut s = Schematic::new();
+    // Alimentazione 9 V: + in (4, 4).
+    source(&mut s, Waveform::Dc(9.0));
+    // Segnale di comando: onda quadra 0–5 V a 500 Hz, + in (8, 8).
+    s.add(
+        ComponentKind::VoltageSource {
+            waveform: Waveform::Square {
+                low: 0.0,
+                high: 5.0,
+                frequency: 500.0,
+                duty: 0.5,
+            },
+        },
+        Point::new(8, 10),
+        Rotation::R90,
+    );
+    s.add(r(4.7e3), Point::new(12, 8), Rotation::R0);
+    s.add(part(bjts(), "2N2222A"), Point::new(16, 8), Rotation::R0);
+    s.add(
+        part(diodes(), "LED rosso 5 mm"),
+        Point::new(17, 2),
+        Rotation::R90,
+    );
+    s.add(r(330.0), Point::new(17, -4), Rotation::R90);
+    wires(&mut s, &[(8, 8), (10, 8)]);
+    wires(&mut s, &[(17, 4), (17, 6)]);
+    wires(&mut s, &[(17, -2), (17, 0)]);
+    wires(&mut s, &[(4, 4), (4, -6), (17, -6)]);
+    wires(&mut s, &[(17, 10), (17, 12)]);
+    wires(&mut s, &[(4, 12), (8, 12), (17, 12)]);
+    // Sposta tutto in basso, perché l'alimentazione del LED sta sopra lo schema.
+    translate(&mut s, 0, 6);
+    s
+}
+
+fn translate(s: &mut Schematic, dx: i32, dy: i32) {
+    let d = Point::new(dx, dy);
+    for c in &mut s.components {
+        c.position = c.position + d;
+    }
+    for w in &mut s.wires {
+        w.a = w.a + d;
+        w.b = w.b + d;
+    }
+}
+
+fn inverting_amp() -> Schematic {
+    use electron_core::catalog::opamps;
+    let mut s = Schematic::new();
+    source(
+        &mut s,
+        Waveform::Sine {
+            offset: 0.0,
+            amplitude: 0.5,
+            frequency: 1e3,
+            phase_deg: 0.0,
+        },
+    );
+    s.add(r(1e3), Point::new(8, 4), Rotation::R0);
+    s.add(r(10e3), Point::new(16, 1), Rotation::R0);
+    // Op-amp: − in (13, 4), + in (13, 6), uscita in (19, 5).
+    s.add(part(opamps(), "LM358"), Point::new(16, 5), Rotation::R0);
+    s.add(ComponentKind::Ground, Point::new(13, 8), Rotation::R0);
+    s.add(r(10e3), Point::new(22, 8), Rotation::R90);
+    wires(&mut s, &[(4, 4), (6, 4)]);
+    wires(&mut s, &[(10, 4), (13, 4)]);
+    wires(&mut s, &[(12, 4), (12, 1), (14, 1)]);
+    wires(&mut s, &[(18, 1), (20, 1), (20, 5)]);
+    wires(&mut s, &[(19, 5), (22, 5), (22, 6)]);
+    wires(&mut s, &[(13, 6), (13, 8)]);
+    wires(&mut s, &[(22, 10), (22, 12)]);
+    wires(&mut s, &[(4, 12), (22, 12)]);
+    s
+}
+
+fn common_emitter() -> Schematic {
+    use electron_core::catalog::bjts;
+    let mut s = Schematic::new();
+    // Alimentazione 12 V: + in (2, 6), − in (2, 10).
+    s.add(
+        ComponentKind::VoltageSource {
+            waveform: Waveform::Dc(12.0),
+        },
+        Point::new(2, 8),
+        Rotation::R90,
+    );
+    s.add(ComponentKind::Ground, Point::new(2, 14), Rotation::R0);
+    wires(&mut s, &[(2, 10), (2, 14)]);
+    wires(&mut s, &[(2, 6), (2, 0), (17, 0)]);
+    // Partitore di polarizzazione 47 kΩ / 10 kΩ sulla base.
+    s.add(r(47e3), Point::new(12, 3), Rotation::R90);
+    s.add(r(10e3), Point::new(12, 11), Rotation::R90);
+    wires(&mut s, &[(12, 0), (12, 1)]);
+    wires(&mut s, &[(12, 5), (12, 9)]);
+    wires(&mut s, &[(12, 13), (12, 14)]);
+    // Transistor: base (14, 7), collettore (17, 5), emettitore (17, 9).
+    s.add(part(bjts(), "BC547B"), Point::new(16, 7), Rotation::R0);
+    wires(&mut s, &[(12, 7), (14, 7)]);
+    s.add(r(4.7e3), Point::new(17, 2), Rotation::R90);
+    wires(&mut s, &[(17, 4), (17, 5)]);
+    s.add(r(1e3), Point::new(17, 12), Rotation::R90);
+    wires(&mut s, &[(17, 9), (17, 10)]);
+    // Ingresso: sinusoide 200 mV a 1 kHz con condensatore di accoppiamento.
+    s.add(
+        ComponentKind::VoltageSource {
+            waveform: Waveform::Sine {
+                offset: 0.0,
+                amplitude: 0.2,
+                frequency: 1e3,
+                phase_deg: 0.0,
+            },
+        },
+        Point::new(6, 10),
+        Rotation::R90,
+    );
+    s.add(
+        ComponentKind::Capacitor { capacitance: 10e-6 },
+        Point::new(10, 7),
+        Rotation::R0,
+    );
+    wires(&mut s, &[(6, 8), (6, 7), (8, 7)]);
+    wires(&mut s, &[(6, 12), (6, 14)]);
+    // Uscita: condensatore di accoppiamento e carico 10 kΩ.
+    s.add(
+        ComponentKind::Capacitor { capacitance: 10e-6 },
+        Point::new(20, 5),
+        Rotation::R0,
+    );
+    wires(&mut s, &[(17, 5), (18, 5)]);
+    s.add(r(10e3), Point::new(22, 9), Rotation::R90);
+    wires(&mut s, &[(22, 5), (22, 7)]);
+    wires(&mut s, &[(22, 11), (22, 14)]);
+    wires(&mut s, &[(2, 14), (22, 14)]);
+    s
+}
 
 fn source(s: &mut Schematic, waveform: Waveform) {
     // Generatore verticale con il + in (4, 4) e il − in (4, 8).
@@ -111,13 +289,7 @@ fn rectifier() -> Schematic {
         },
     );
     s.add(
-        ComponentKind::Diode {
-            model: electron_core::catalog::diodes()[1]
-                .kind
-                .clone()
-                .diode_model()
-                .unwrap_or(DiodeModel::SILICON),
-        },
+        part(electron_core::catalog::diodes(), "1N4007"),
         Point::new(8, 4),
         Rotation::R0,
     );
@@ -143,19 +315,6 @@ fn rectifier() -> Schematic {
     s
 }
 
-trait DiodeOf {
-    fn diode_model(self) -> Option<DiodeModel>;
-}
-
-impl DiodeOf for ComponentKind {
-    fn diode_model(self) -> Option<DiodeModel> {
-        match self {
-            ComponentKind::Diode { model } => Some(model),
-            _ => None,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,5 +338,46 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Ampiezza picco-picco di una traccia, dopo il primo millisecondo.
+    fn peak_to_peak(ex: usize, probe: usize) -> f64 {
+        let e = &EXAMPLES[ex];
+        let s = (e.build)();
+        let n = electron_core::Netlist::from_schematic(&s).unwrap();
+        let p = electron_sim::TransientParams {
+            t_stop: electron_core::units::parse_si(e.t_stop).unwrap(),
+            t_step: electron_core::units::parse_si(e.t_step).unwrap(),
+        };
+        let tr = electron_sim::transient(&n, &p).unwrap();
+        let (x, y) = e.probes[probe];
+        let node = n.point_nodes[&Point::new(x, y)];
+        let v: Vec<f64> = tr
+            .time
+            .iter()
+            .zip(tr.voltage_trace(node))
+            .filter(|(t, _)| **t > 1e-3)
+            .map(|(_, v)| v)
+            .collect();
+        let max = v.iter().cloned().fold(f64::MIN, f64::max);
+        let min = v.iter().cloned().fold(f64::MAX, f64::min);
+        max - min
+    }
+
+    #[test]
+    fn guadagni_degli_amplificatori() {
+        // Invertente: 1 V picco-picco in ingresso, guadagno −10.
+        let inv = peak_to_peak(4, 1);
+        assert!((inv - 10.0).abs() < 0.05, "invertente: {inv} Vpp");
+        // Emettitore comune senza bypass: guadagno ≈ −(RC ∥ RL)/RE ≈ −3,2.
+        let ce = peak_to_peak(5, 1) / 0.4;
+        assert!((2.8..3.4).contains(&ce), "emettitore comune: guadagno {ce}");
+    }
+
+    #[test]
+    fn il_led_si_accende_e_si_spegne() {
+        // Sul collettore la tensione oscilla quasi tra 9 V meno il LED e la saturazione.
+        let swing = peak_to_peak(3, 1);
+        assert!(swing > 6.0, "escursione del collettore {swing} V");
     }
 }
