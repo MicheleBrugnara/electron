@@ -91,13 +91,24 @@ impl Waveform {
     }
 }
 
-/// Parametri del modello di diodo (equazione di Shockley con resistenza serie trascurata).
+/// Parametri del modello di diodo (equazione di Shockley con resistenza serie trascurata,
+/// più la conduzione inversa per effetto Zener).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct DiodeModel {
     /// Corrente di saturazione inversa Is (A).
     pub saturation_current: f64,
     /// Coefficiente di emissione n (adimensionale).
     pub emission_coefficient: f64,
+    /// Tensione di breakdown (Zener) Vz in modulo (V); 0 significa nessun breakdown.
+    #[serde(default)]
+    pub breakdown_voltage: f64,
+    /// Corrente di prova Izt alla quale la tensione inversa vale Vz (A).
+    #[serde(default)]
+    pub breakdown_current: f64,
+    /// Coefficiente di emissione della zona di breakdown: fissa la resistenza dinamica
+    /// `Zz = nz·Vt/Izt`.
+    #[serde(default)]
+    pub breakdown_emission: f64,
 }
 
 impl DiodeModel {
@@ -105,12 +116,30 @@ impl DiodeModel {
     pub const SILICON: DiodeModel = DiodeModel {
         saturation_current: 2.52e-9,
         emission_coefficient: 1.752,
+        breakdown_voltage: 0.0,
+        breakdown_current: 0.0,
+        breakdown_emission: 0.0,
     };
     /// LED rosso: tensione di soglia intorno a 1,8 V.
     pub const RED_LED: DiodeModel = DiodeModel {
         saturation_current: 1e-18,
         emission_coefficient: 2.0,
+        ..DiodeModel::SILICON
     };
+
+    /// Diodo normale con i parametri di Shockley e nessun breakdown.
+    pub const fn shockley(saturation_current: f64, emission_coefficient: f64) -> Self {
+        DiodeModel {
+            saturation_current,
+            emission_coefficient,
+            ..DiodeModel::SILICON
+        }
+    }
+
+    /// Vero se il modello ha la zona di breakdown (diodo Zener).
+    pub fn is_zener(&self) -> bool {
+        self.breakdown_voltage > 0.0 && self.breakdown_current > 0.0
+    }
 }
 
 impl Default for DiodeModel {
@@ -139,6 +168,88 @@ pub struct BjtModel {
     pub beta_reverse: f64,
     /// Tensione di Early VAF (V); 0 significa nessun effetto Early.
     pub early_voltage: f64,
+    /// Se presente, il componente è una coppia Darlington: due transistor uguali con
+    /// l'emettitore del primo sulla base del secondo.
+    #[serde(default)]
+    pub darlington: Option<Darlington>,
+}
+
+/// Le resistenze interne di una coppia Darlington (0 significa assente).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Darlington {
+    /// Resistenza in serie alla base (Ω), come negli array di driver tipo ULN2003.
+    pub input_resistance: f64,
+    /// Resistenza tra base ed emettitore del primo transistor (Ω).
+    pub r_be1: f64,
+    /// Resistenza tra base ed emettitore del secondo transistor (Ω).
+    pub r_be2: f64,
+}
+
+/// Regolatore di tensione lineare (anche LDO), modello comportamentale.
+///
+/// L'uscita vale `Vout` rispetto al terminale di riferimento (GND, o ADJ per i regolabili),
+/// finché l'ingresso supera l'uscita di almeno la tensione di dropout; sotto, l'uscita
+/// segue l'ingresso meno il dropout. La corrente di riposo esce dal terminale di riferimento.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RegulatorModel {
+    /// Tensione d'uscita rispetto al riferimento (V); per i regolabili è la tensione di
+    /// riferimento tra OUT e ADJ (1,25 V per l'LM317).
+    pub output_voltage: f64,
+    /// Minima differenza tra ingresso e uscita per regolare (V).
+    pub dropout: f64,
+    /// Corrente di riposo, o corrente del piedino ADJ (A).
+    pub quiescent_current: f64,
+    /// Resistenza d'uscita, cioè la regolazione sul carico (Ω).
+    pub output_resistance: f64,
+    /// Vero per i regolabili: il terminale di riferimento si chiama ADJ.
+    pub adjustable: bool,
+}
+
+/// Pin d'uscita digitale (GPIO di un microcontrollore, TX di un convertitore USB-seriale):
+/// commuta tra 0 V e la tensione di alimentazione, con una resistenza d'uscita.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LogicModel {
+    /// Tensione del livello alto (V).
+    pub supply: f64,
+    /// Resistenza d'uscita (Ω), ricavata dalle curve VOH/VOL del datasheet.
+    pub output_resistance: f64,
+    /// Corrente alla quale il datasheet garantisce ancora i livelli logici (A); oltre,
+    /// il multimetro avvisa. 0 significa nessun limite.
+    #[serde(default)]
+    pub max_current: f64,
+}
+
+impl LogicModel {
+    /// La forma d'onda del pin: sempre alto con `duty` ≥ 1, sempre basso con `duty` ≤ 0,
+    /// altrimenti un PWM tra 0 V e l'alimentazione.
+    pub fn waveform(&self, frequency: f64, duty: f64) -> Waveform {
+        if duty >= 1.0 || (frequency <= 0.0 && duty > 0.0) {
+            Waveform::Dc(self.supply)
+        } else if duty <= 0.0 {
+            Waveform::Dc(0.0)
+        } else {
+            Waveform::Square {
+                low: 0.0,
+                high: self.supply,
+                frequency,
+                duty,
+            }
+        }
+    }
+}
+
+/// Driver di gate per MOSFET (tipo TC4420): l'uscita va a 0 V o alla sua alimentazione
+/// secondo l'ingresso logico, con una resistenza d'uscita bassa.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DriverModel {
+    /// Tensione d'alimentazione, cioè il livello alto d'uscita (V).
+    pub supply: f64,
+    /// Soglia logica dell'ingresso (V).
+    pub threshold: f64,
+    /// Resistenza d'uscita (Ω).
+    pub output_resistance: f64,
+    /// Vero se l'uscita è invertita rispetto all'ingresso.
+    pub inverting: bool,
 }
 
 /// Tipo di canale di un MOSFET.
@@ -205,6 +316,17 @@ pub enum ComponentKind {
     /// Amplificatore operazionale: terminali ingresso non invertente (+), ingresso
     /// invertente (−), uscita.
     OpAmp { model: OpAmpModel },
+    /// Regolatore di tensione: terminali ingresso, riferimento (GND o ADJ), uscita.
+    Regulator { model: RegulatorModel },
+    /// Uscita digitale: terminali uscita e massa. Con `duty` 1 è sempre alta, con 0 sempre
+    /// bassa, altrimenti è un PWM alla frequenza `frequency`.
+    LogicOutput {
+        model: LogicModel,
+        frequency: f64,
+        duty: f64,
+    },
+    /// Driver di gate: terminali ingresso, uscita, massa.
+    GateDriver { model: DriverModel },
 }
 
 impl ComponentKind {
@@ -214,7 +336,9 @@ impl ComponentKind {
             ComponentKind::Ground => 1,
             ComponentKind::Bjt { .. }
             | ComponentKind::Mosfet { .. }
-            | ComponentKind::OpAmp { .. } => 3,
+            | ComponentKind::OpAmp { .. }
+            | ComponentKind::Regulator { .. }
+            | ComponentKind::GateDriver { .. } => 3,
             _ => 2,
         }
     }
@@ -230,7 +354,10 @@ impl ComponentKind {
             ComponentKind::CurrentSource { .. } => "I",
             ComponentKind::Diode { .. } => "D",
             ComponentKind::Bjt { .. } | ComponentKind::Mosfet { .. } => "Q",
-            ComponentKind::OpAmp { .. } => "U",
+            ComponentKind::OpAmp { .. }
+            | ComponentKind::Regulator { .. }
+            | ComponentKind::GateDriver { .. } => "U",
+            ComponentKind::LogicOutput { .. } => "IO",
         }
     }
 
@@ -243,16 +370,22 @@ impl ComponentKind {
             ComponentKind::Inductor { .. } => "Induttore",
             ComponentKind::VoltageSource { .. } => "Generatore di tensione",
             ComponentKind::CurrentSource { .. } => "Generatore di corrente",
+            ComponentKind::Diode { model } if model.is_zener() => "Diodo Zener",
             ComponentKind::Diode { .. } => "Diodo",
-            ComponentKind::Bjt { model } => match model.polarity {
-                BjtPolarity::Npn => "Transistor NPN",
-                BjtPolarity::Pnp => "Transistor PNP",
+            ComponentKind::Bjt { model } => match (model.polarity, model.darlington.is_some()) {
+                (BjtPolarity::Npn, false) => "Transistor NPN",
+                (BjtPolarity::Pnp, false) => "Transistor PNP",
+                (BjtPolarity::Npn, true) => "Darlington NPN",
+                (BjtPolarity::Pnp, true) => "Darlington PNP",
             },
             ComponentKind::Mosfet { model } => match model.channel {
                 MosChannel::N => "MOSFET a canale N",
                 MosChannel::P => "MOSFET a canale P",
             },
             ComponentKind::OpAmp { .. } => "Amplificatore operazionale",
+            ComponentKind::Regulator { .. } => "Regolatore di tensione",
+            ComponentKind::LogicOutput { .. } => "Uscita digitale",
+            ComponentKind::GateDriver { .. } => "Driver di gate",
         }
     }
 
@@ -267,6 +400,10 @@ impl ComponentKind {
             ComponentKind::Bjt { .. } => &["collettore", "base", "emettitore"],
             ComponentKind::Mosfet { .. } => &["drain", "gate", "source"],
             ComponentKind::OpAmp { .. } => &["ingresso +", "ingresso −", "uscita"],
+            ComponentKind::Regulator { model } if model.adjustable => &["IN", "ADJ", "OUT"],
+            ComponentKind::Regulator { .. } => &["IN", "GND", "OUT"],
+            ComponentKind::LogicOutput { .. } => &["uscita", "massa"],
+            ComponentKind::GateDriver { .. } => &["ingresso", "uscita", "massa"],
             _ => &["1", "2"],
         }
     }

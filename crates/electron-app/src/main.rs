@@ -5,6 +5,7 @@ mod examples;
 mod parts;
 mod scope;
 mod symbols;
+mod templates;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -142,6 +143,7 @@ pub enum Message {
     Save,
     SavedTo(Option<PathBuf>),
     LoadExample(usize),
+    InsertTemplate(usize),
     ShowPanel(Panel),
     ShowSheet(&'static str),
     Link(markdown::Uri),
@@ -200,6 +202,15 @@ impl App {
             .filter(|&i| i < examples::EXAMPLES.len())
             .unwrap_or(1);
         app.load_example(example);
+        // ELECTRON_MODELLO=n parte invece da uno schema vuoto con il modello di progetto n.
+        if let Some(t) = std::env::var("ELECTRON_MODELLO")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&i| i < templates::TEMPLATES.len())
+        {
+            app.schematic = electron_core::Schematic::new();
+            app.insert_template(t);
+        }
         app
     }
 
@@ -307,10 +318,16 @@ impl App {
                 };
                 let (vbe, vce) = (v(1) - v(2), v(0) - v(2));
                 let (ic, ib) = (i[0], i[1]);
-                // Zona di funzionamento, ragionando come in un NPN.
-                let zone = if s * vbe < 0.5 {
+                // Zona di funzionamento, ragionando come in un NPN. Nel Darlington le
+                // giunzioni base-emettitore sono due in serie.
+                let (von, vsat) = if model.darlington.is_some() {
+                    (1.0, 1.0)
+                } else {
+                    (0.5, 0.25)
+                };
+                let zone = if s * vbe < von {
                     "interdizione"
-                } else if s * vce < 0.25 {
+                } else if s * vce < vsat {
                     "saturazione"
                 } else {
                     "zona attiva"
@@ -360,6 +377,46 @@ impl App {
                 fv(v(2)),
                 // Corrente erogata dall'uscita verso il circuito.
                 fa(-i[2])
+            ),
+            ComponentKind::Regulator { model } => {
+                let (vin, vout, iout) = (v(0), v(2), -i[2]);
+                let state = if vin - vout < model.dropout + 0.05 {
+                    "in dropout: l'ingresso è troppo basso"
+                } else {
+                    "regola"
+                };
+                format!(
+                    "{} · {state}\nVin = {}\nVout = {}\nIout = {}\nP dissipata = {}",
+                    e.name,
+                    fv(vin),
+                    fv(vout),
+                    fa(iout),
+                    fw((vin - vout) * iout + (vin - v(1)) * model.quiescent_current)
+                )
+            }
+            ComponentKind::LogicOutput { model, .. } => {
+                let (volt, iout) = (v(0) - v(1), -i[0]);
+                let warning = if model.max_current > 0.0 && iout.abs() > model.max_current {
+                    format!(
+                        "\n⚠ oltre i {} per cui il datasheet garantisce i livelli",
+                        fa(model.max_current)
+                    )
+                } else {
+                    String::new()
+                };
+                format!(
+                    "{}\nVpin = {}\nI erogata = {}{warning}",
+                    e.name,
+                    fv(volt),
+                    fa(iout)
+                )
+            }
+            ComponentKind::GateDriver { .. } => format!(
+                "{}\nVin = {}\nVout = {}\nIout = {}",
+                e.name,
+                fv(v(0) - v(2)),
+                fv(v(1) - v(2)),
+                fa(-i[1])
             ),
             _ => {
                 let volt = v(0) - v(1);
@@ -438,6 +495,55 @@ impl App {
         self.changed();
         self.run_transient();
         self.status = Some(format!("Esempio aperto: {}", ex.title));
+    }
+
+    /// Inserisce un modello di progetto a destra di quello che c'è già nello schema e ne
+    /// apre la scheda.
+    fn insert_template(&mut self, i: usize) {
+        let t = &templates::TEMPLATES[i];
+        let block = (t.build)();
+        let points = |s: &electron_core::Schematic| -> Vec<GridPoint> {
+            s.components
+                .iter()
+                .flat_map(|c| c.pins().into_iter().chain([c.position]))
+                .chain(s.wires.iter().flat_map(|w| [w.a, w.b]))
+                .collect()
+        };
+        let here = points(&self.schematic);
+        let theirs = points(&block);
+        let min_x = theirs.iter().map(|p| p.x).min().unwrap_or(0);
+        let min_y = theirs.iter().map(|p| p.y).min().unwrap_or(0);
+        // Se lo schema è vuoto il modello va in alto a sinistra; altrimenti 6 quadretti a
+        // destra di quello che c'è, allineato in alto.
+        let offset = match (
+            here.iter().map(|p| p.x).max(),
+            here.iter().map(|p| p.y).min(),
+        ) {
+            (Some(max_x), Some(top)) => GridPoint::new(max_x + 6 - min_x, top - min_y),
+            _ => GridPoint::new(3 - min_x, 3 - min_y),
+        };
+        for c in &block.components {
+            self.schematic
+                .add(c.kind.clone(), c.position + offset, c.rotation);
+        }
+        for w in &block.wires {
+            self.schematic.add_wire(w.a + offset, w.b + offset);
+        }
+        self.t_stop = t.t_stop.into();
+        self.t_step = t.t_step.into();
+        self.probes = t
+            .probes
+            .iter()
+            .map(|&(x, y)| GridPoint::new(x, y) + offset)
+            .collect();
+        self.tool = Tool::Select;
+        self.wire_start = None;
+        self.select(None);
+        self.changed();
+        self.run_transient();
+        self.set_sheet(t.sheet);
+        self.panel = Panel::Theory;
+        self.status = Some(format!("Modello inserito: {}", t.title));
     }
 
     fn run_transient(&mut self) {
@@ -661,6 +767,7 @@ impl App {
             Message::SavedTo(Some(path)) => self.save_to(path),
             Message::SavedTo(None) => {}
             Message::LoadExample(i) => self.load_example(i),
+            Message::InsertTemplate(i) => self.insert_template(i),
             Message::ShowPanel(p) => self.panel = p,
             Message::ShowSheet(id) => {
                 self.set_sheet(id);
@@ -764,6 +871,17 @@ impl App {
             }
             col = col.push(space::vertical().height(6));
         }
+        col = col.push(text("Modelli di progetto").size(12).style(text::secondary));
+        for (i, t) in templates::TEMPLATES.iter().enumerate() {
+            col = col.push(
+                button(text(t.title).size(13))
+                    .width(Length::Fill)
+                    .padding([5, 10])
+                    .style(button::text)
+                    .on_press(Message::InsertTemplate(i)),
+            );
+        }
+        col = col.push(space::vertical().height(6));
         col = col.push(text("Esempi").size(12).style(text::secondary));
         for (i, ex) in examples::EXAMPLES.iter().enumerate() {
             col = col.push(

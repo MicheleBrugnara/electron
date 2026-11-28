@@ -58,19 +58,19 @@ pub const EXAMPLES: &[Example] = &[
 ];
 
 /// Un componente del catalogo, per sigla.
-fn part(list: Vec<electron_core::catalog::Part>, code: &str) -> ComponentKind {
+pub(crate) fn part(list: Vec<electron_core::catalog::Part>, code: &str) -> ComponentKind {
     list.into_iter()
         .find(|p| p.code == code)
         .map(|p| p.kind)
         .unwrap_or_else(|| panic!("{code} non è nel catalogo"))
 }
 
-fn r(ohm: f64) -> ComponentKind {
+pub(crate) fn r(ohm: f64) -> ComponentKind {
     ComponentKind::Resistor { resistance: ohm }
 }
 
 /// Collega in sequenza i punti con fili rettilinei.
-fn wires(s: &mut Schematic, points: &[(i32, i32)]) {
+pub(crate) fn wires(s: &mut Schematic, points: &[(i32, i32)]) {
     for w in points.windows(2) {
         s.add_wire(Point::new(w[0].0, w[0].1), Point::new(w[1].0, w[1].1));
     }

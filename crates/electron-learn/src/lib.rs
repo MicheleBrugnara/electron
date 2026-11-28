@@ -50,6 +50,66 @@ pub const SHEETS: &[Sheet] = &[
         body: include_str!("../schede/opamp.md"),
     },
     Sheet {
+        id: "zener",
+        title: "Diodo Zener",
+        body: include_str!("../schede/zener.md"),
+    },
+    Sheet {
+        id: "darlington",
+        title: "Coppia Darlington",
+        body: include_str!("../schede/darlington.md"),
+    },
+    Sheet {
+        id: "regolatore",
+        title: "Regolatori di tensione",
+        body: include_str!("../schede/regolatore.md"),
+    },
+    Sheet {
+        id: "gpio",
+        title: "Pin d'uscita di un microcontrollore",
+        body: include_str!("../schede/gpio.md"),
+    },
+    Sheet {
+        id: "driver",
+        title: "Driver di gate",
+        body: include_str!("../schede/driver.md"),
+    },
+    Sheet {
+        id: "modello-ldo",
+        title: "Modello: alimentazione 5 V → 3,3 V",
+        body: include_str!("../schede/modello-ldo.md"),
+    },
+    Sheet {
+        id: "modello-led-gpio",
+        title: "Modello: LED su un GPIO",
+        body: include_str!("../schede/modello-led-gpio.md"),
+    },
+    Sheet {
+        id: "modello-low-side",
+        title: "Modello: MOSFET low-side",
+        body: include_str!("../schede/modello-low-side.md"),
+    },
+    Sheet {
+        id: "modello-rele",
+        title: "Modello: relè con transistor",
+        body: include_str!("../schede/modello-rele.md"),
+    },
+    Sheet {
+        id: "modello-livelli",
+        title: "Modello: adattamento di livello",
+        body: include_str!("../schede/modello-livelli.md"),
+    },
+    Sheet {
+        id: "modello-zener",
+        title: "Modello: protezione con Zener",
+        body: include_str!("../schede/modello-zener.md"),
+    },
+    Sheet {
+        id: "modello-gate-driver",
+        title: "Modello: driver di gate",
+        body: include_str!("../schede/modello-gate-driver.md"),
+    },
+    Sheet {
         id: "generatori",
         title: "Generatori e massa",
         body: include_str!("../schede/generatori.md"),

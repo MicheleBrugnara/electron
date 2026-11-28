@@ -23,8 +23,9 @@ pub struct Layout {
     pub nodes: usize,
     /// Per ogni elemento della netlist, l'indice della sua corrente di ramo (se ne ha una).
     pub branch_of: Vec<Option<usize>>,
-    /// Per ogni elemento, l'indice di una sua variabile interna (se ne ha una): per l'op-amp
-    /// è l'uscita "senza limiti", prima della saturazione.
+    /// Per ogni elemento, l'indice della prima delle sue variabili interne (se ne ha): per
+    /// l'op-amp è l'uscita "senza limiti", prima della saturazione; per il Darlington sono
+    /// la tensione tra i due transistor e, se c'è la resistenza d'ingresso, la base interna.
     pub internal_of: Vec<Option<usize>>,
     /// Numero totale di incognite.
     pub size: usize,
@@ -42,13 +43,31 @@ impl Layout {
                 Some(next - 1)
             };
             match e.kind {
-                ComponentKind::VoltageSource { .. } | ComponentKind::Inductor { .. } => {
+                ComponentKind::VoltageSource { .. }
+                | ComponentKind::Inductor { .. }
+                | ComponentKind::Regulator { .. }
+                | ComponentKind::LogicOutput { .. }
+                | ComponentKind::GateDriver { .. } => {
                     branch_of.push(take());
                     internal_of.push(None);
                 }
                 ComponentKind::OpAmp { .. } => {
                     branch_of.push(take());
                     internal_of.push(take());
+                }
+                ComponentKind::Bjt {
+                    model:
+                        electron_core::BjtModel {
+                            darlington: Some(d),
+                            ..
+                        },
+                } => {
+                    branch_of.push(None);
+                    let first = take();
+                    if d.input_resistance > 0.0 {
+                        take();
+                    }
+                    internal_of.push(first);
                 }
                 _ => {
                     branch_of.push(None);
@@ -99,7 +118,11 @@ impl Stamper {
 
     /// Conduttanza `g` tra i nodi `n1` e `n2`.
     pub fn conductance(&mut self, n1: NodeId, n2: NodeId, g: f64) {
-        let (v1, v2) = (Layout::var(n1), Layout::var(n2));
+        self.conductance_vars(Layout::var(n1), Layout::var(n2), g);
+    }
+
+    /// Conduttanza `g` tra due incognite di tensione (`None` è la massa).
+    pub fn conductance_vars(&mut self, v1: Option<usize>, v2: Option<usize>, g: f64) {
         if let Some(i) = v1 {
             self.a.add(i, i, g);
         }
@@ -139,14 +162,27 @@ impl Stamper {
         g: [[f64; N]; N],
         v0: [f64; N],
     ) {
+        let vars: [Option<usize>; N] = std::array::from_fn(|i| Layout::var(nodes[i]));
+        self.device_vars(vars, currents, g, v0);
+    }
+
+    /// Come [`Stamper::device`], ma con i terminali dati come incognite di tensione, così
+    /// da poter usare anche i nodi interni di un componente.
+    pub fn device_vars<const N: usize>(
+        &mut self,
+        vars: [Option<usize>; N],
+        currents: [f64; N],
+        g: [[f64; N]; N],
+        v0: [f64; N],
+    ) {
         for i in 0..N {
-            let Some(row) = Layout::var(nodes[i]) else {
+            let Some(row) = vars[i] else {
                 continue;
             };
             let mut rhs = currents[i];
             for j in 0..N {
                 rhs -= g[i][j] * v0[j];
-                if let Some(col) = Layout::var(nodes[j]) {
+                if let Some(col) = vars[j] {
                     self.a.add(row, col, g[i][j]);
                 }
             }

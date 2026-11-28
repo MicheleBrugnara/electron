@@ -6,7 +6,8 @@
 //! e capire, non per una verifica di precisione.
 
 use crate::component::{
-    BjtModel, BjtPolarity, ComponentKind, DiodeModel, MosChannel, MosfetModel, OpAmpModel,
+    BjtModel, BjtPolarity, ComponentKind, Darlington, DiodeModel, DriverModel, LogicModel,
+    MosChannel, MosfetModel, OpAmpModel, RegulatorModel,
 };
 
 /// Serie E12 (tolleranza 10%): mantisse per una decade.
@@ -62,22 +63,47 @@ pub fn diodes() -> Vec<Part> {
             code: "1N4007",
             description: "Diodo raddrizzatore, 1000 V, 1 A",
             kind: ComponentKind::Diode {
-                model: DiodeModel {
-                    saturation_current: 7.03e-9,
-                    emission_coefficient: 1.81,
-                },
+                model: DiodeModel::shockley(7.03e-9, 1.81),
             },
         },
         Part {
             code: "1N5819",
             description: "Diodo Schottky, 40 V, 1 A, bassa caduta di tensione",
             kind: ComponentKind::Diode {
-                model: DiodeModel {
-                    saturation_current: 3.17e-5,
-                    emission_coefficient: 1.37,
-                },
+                model: DiodeModel::shockley(3.17e-5, 1.37),
             },
         },
+        diode(
+            "1N5408",
+            "Diodo raddrizzatore di potenza, 1000 V, 3 A",
+            DiodeModel::shockley(1.4e-8, 1.8),
+        ),
+        diode(
+            "SS34",
+            "Diodo Schottky SMD, 40 V, 3 A, circa 0,5 V a 3 A",
+            DiodeModel::shockley(1e-5, 1.5),
+        ),
+        zener(
+            "BZX55C3V3",
+            "Zener 3,3 V, 0,5 W (Izt = 5 mA, Zz = 85 Ω)",
+            3.3,
+            5e-3,
+            85.0,
+        ),
+        zener(
+            "1N4733A",
+            "Zener 5,1 V, 1 W (Izt = 49 mA, Zz = 7 Ω)",
+            5.1,
+            49e-3,
+            7.0,
+        ),
+        zener(
+            "1N4742A",
+            "Zener 12 V, 1 W (Izt = 21 mA, Zz = 9 Ω)",
+            12.0,
+            21e-3,
+            9.0,
+        ),
         Part {
             code: "LED rosso 5 mm",
             description: "LED rosso standard, circa 1,9 V a 10 mA",
@@ -86,6 +112,30 @@ pub fn diodes() -> Vec<Part> {
             },
         },
     ]
+}
+
+fn diode(code: &'static str, description: &'static str, model: DiodeModel) -> Part {
+    Part {
+        code,
+        description,
+        kind: ComponentKind::Diode { model },
+    }
+}
+
+/// Diodo Zener: tensione Vz alla corrente di prova Izt, con resistenza dinamica Zz.
+fn zener(code: &'static str, description: &'static str, vz: f64, izt: f64, zz: f64) -> Part {
+    diode(
+        code,
+        description,
+        DiodeModel {
+            saturation_current: 1e-14,
+            emission_coefficient: 1.0,
+            breakdown_voltage: vz,
+            breakdown_current: izt,
+            // Zz = nz·Vt/Izt, con Vt = 25,865 mV.
+            breakdown_emission: zz * izt / 0.025_865,
+        },
+    )
 }
 
 fn bjt(
@@ -107,6 +157,7 @@ fn bjt(
                 beta_forward: bf,
                 beta_reverse: br,
                 early_voltage: vaf,
+                darlington: None,
             },
         },
     }
@@ -161,7 +212,81 @@ pub fn bjts() -> Vec<Part> {
             5.0,
             18.7,
         ),
+        bjt(
+            "BD139",
+            "NPN di media potenza, 80 V, 1,5 A, β ≈ 100",
+            Npn,
+            1e-13,
+            100.0,
+            3.0,
+            100.0,
+        ),
+        bjt(
+            "BD140",
+            "PNP di media potenza, complementare del BD139, β ≈ 100",
+            Pnp,
+            1e-13,
+            100.0,
+            3.0,
+            100.0,
+        ),
+        bjt(
+            "TIP31C",
+            "NPN di potenza, 100 V, 3 A, β ≈ 50",
+            Npn,
+            1e-12,
+            50.0,
+            3.0,
+            100.0,
+        ),
+        darlington(
+            "TIP120",
+            "Darlington NPN di potenza, 60 V, 5 A, β > 1000",
+            1e-12,
+            40.0,
+            Darlington {
+                input_resistance: 0.0,
+                r_be1: 8e3,
+                r_be2: 120.0,
+            },
+        ),
+        darlington(
+            "ULN2003 (1 canale)",
+            "Un canale del driver ULN2003: Darlington con 2,7 kΩ in ingresso, 50 V, 500 mA. \
+             Il diodo di ricircolo verso COM va aggiunto a parte.",
+            1e-14,
+            30.0,
+            Darlington {
+                input_resistance: 2.7e3,
+                r_be1: 7.2e3,
+                r_be2: 3e3,
+            },
+        ),
     ]
+}
+
+/// Coppia Darlington NPN con due transistor uguali.
+fn darlington(
+    code: &'static str,
+    description: &'static str,
+    is: f64,
+    bf: f64,
+    resistors: Darlington,
+) -> Part {
+    Part {
+        code,
+        description,
+        kind: ComponentKind::Bjt {
+            model: BjtModel {
+                polarity: BjtPolarity::Npn,
+                saturation_current: is,
+                beta_forward: bf,
+                beta_reverse: 1.0,
+                early_voltage: 100.0,
+                darlington: Some(resistors),
+            },
+        },
+    }
 }
 
 fn mosfet(
@@ -208,6 +333,34 @@ pub fn mosfets() -> Vec<Part> {
             MosChannel::P,
             3.0,
             1.2,
+        ),
+        mosfet(
+            "IRF540N",
+            "Canale N di potenza, 100 V, 33 A, 44 mΩ a 10 V, soglia ≈ 3 V",
+            MosChannel::N,
+            3.0,
+            3.2,
+        ),
+        mosfet(
+            "IRF3205",
+            "Canale N di potenza, 55 V, 110 A, 8 mΩ a 10 V, soglia ≈ 3 V",
+            MosChannel::N,
+            3.0,
+            18.0,
+        ),
+        mosfet(
+            "AO3400",
+            "Canale N SMD (SOT-23) a livello logico, 30 V, 5,7 A, si pilota a 3,3 V",
+            MosChannel::N,
+            1.05,
+            9.0,
+        ),
+        mosfet(
+            "Si2301",
+            "Canale P SMD (SOT-23), −20 V, −2,3 A, per interruttori lato alto",
+            MosChannel::P,
+            0.7,
+            2.0,
         ),
     ]
 }
@@ -274,6 +427,163 @@ pub fn opamps() -> Vec<Part> {
     ]
 }
 
+fn regulator(
+    code: &'static str,
+    description: &'static str,
+    vout: f64,
+    dropout: f64,
+    iq: f64,
+    rout: f64,
+    adjustable: bool,
+) -> Part {
+    Part {
+        code,
+        description,
+        kind: ComponentKind::Regulator {
+            model: RegulatorModel {
+                output_voltage: vout,
+                dropout,
+                quiescent_current: iq,
+                output_resistance: rout,
+                adjustable,
+            },
+        },
+    }
+}
+
+/// I regolatori di tensione lineari e LDO disponibili nel catalogo.
+pub fn regulators() -> Vec<Part> {
+    vec![
+        regulator(
+            "AMS1117-3.3",
+            "LDO 3,3 V, 1 A, dropout ≈ 1,1 V: il classico delle schede con MCU",
+            3.3,
+            1.1,
+            5e-3,
+            0.015,
+            false,
+        ),
+        regulator(
+            "MCP1700-3.3",
+            "LDO 3,3 V, 250 mA, dropout 178 mV, corrente di riposo 1,6 µA (per batterie)",
+            3.3,
+            0.178,
+            1.6e-6,
+            0.05,
+            false,
+        ),
+        regulator(
+            "LM7805",
+            "Regolatore lineare 5 V, 1,5 A, dropout ≈ 2 V",
+            5.0,
+            2.0,
+            5e-3,
+            0.01,
+            false,
+        ),
+        regulator(
+            "LM317",
+            "Regolatore regolabile 1,25–37 V, 1,5 A: Vout = 1,25 V·(1 + R2/R1)",
+            1.25,
+            1.7,
+            50e-6,
+            0.01,
+            true,
+        ),
+    ]
+}
+
+fn gpio(
+    code: &'static str,
+    description: &'static str,
+    supply: f64,
+    rout: f64,
+    max_current: f64,
+) -> Part {
+    Part {
+        code,
+        description,
+        kind: ComponentKind::LogicOutput {
+            model: LogicModel {
+                supply,
+                output_resistance: rout,
+                max_current,
+            },
+            frequency: 1e3,
+            duty: 1.0,
+        },
+    }
+}
+
+/// Pin d'uscita di microcontrollori e convertitori USB-seriale.
+pub fn logic_outputs() -> Vec<Part> {
+    vec![
+        gpio(
+            "ATmega328P",
+            "GPIO dell'ATmega328P (Arduino Uno) a 5 V: VOH ≈ 4,2 V a 20 mA",
+            5.0,
+            40.0,
+            20e-3,
+        ),
+        gpio(
+            "ESP32",
+            "GPIO dell'ESP32 a 3,3 V, forza di pilotaggio predefinita (20 mA)",
+            3.3,
+            25.0,
+            20e-3,
+        ),
+        gpio(
+            "RP2040",
+            "GPIO dell'RP2040 (Raspberry Pi Pico) a 3,3 V, pilotaggio predefinito 4 mA",
+            3.3,
+            170.0,
+            4e-3,
+        ),
+        gpio(
+            "STM32F103",
+            "GPIO dell'STM32F103 (Blue Pill) a 3,3 V: VOH ≥ VDD − 0,4 V a 8 mA",
+            3.3,
+            50.0,
+            8e-3,
+        ),
+        gpio(
+            "FT232RL (TXD)",
+            "Pin TXD del convertitore USB-seriale FT232RL con VCCIO a 3,3 V",
+            3.3,
+            500.0,
+            2e-3,
+        ),
+    ]
+}
+
+/// I driver di gate per MOSFET disponibili nel catalogo.
+pub fn gate_drivers() -> Vec<Part> {
+    let driver = |code, description, inverting| Part {
+        code,
+        description,
+        kind: ComponentKind::GateDriver {
+            model: DriverModel {
+                supply: 12.0,
+                threshold: 1.6,
+                output_resistance: 2.5,
+                inverting,
+            },
+        },
+    };
+    vec![
+        driver(
+            "TC4420",
+            "Driver di gate da 6 A, non invertente, ingresso compatibile 3,3/5 V, alimentato a 12 V",
+            false,
+        ),
+        driver(
+            "TC4429",
+            "Come il TC4420, ma con l'uscita invertita",
+            true,
+        ),
+    ]
+}
+
 /// Cerca nel catalogo la sigla di un componente, confrontandone i parametri.
 pub fn code_of(kind: &ComponentKind) -> Option<&'static str> {
     let list = match kind {
@@ -281,6 +591,13 @@ pub fn code_of(kind: &ComponentKind) -> Option<&'static str> {
         ComponentKind::Bjt { .. } => bjts(),
         ComponentKind::Mosfet { .. } => mosfets(),
         ComponentKind::OpAmp { .. } => opamps(),
+        ComponentKind::Regulator { .. } => regulators(),
+        ComponentKind::GateDriver { .. } => gate_drivers(),
+        // Per le uscite digitali conta il modello, non la frequenza o il duty cycle.
+        ComponentKind::LogicOutput { model, .. } => return logic_outputs()
+            .into_iter()
+            .find(|p| matches!(&p.kind, ComponentKind::LogicOutput { model: m, .. } if m == model))
+            .map(|p| p.code),
         _ => return None,
     };
     list.into_iter().find(|p| p.kind == *kind).map(|p| p.code)
@@ -297,6 +614,9 @@ mod tests {
             .chain(mosfets())
             .chain(opamps())
             .chain(diodes())
+            .chain(regulators())
+            .chain(logic_outputs())
+            .chain(gate_drivers())
         {
             assert_eq!(code_of(&p.kind), Some(p.code));
         }

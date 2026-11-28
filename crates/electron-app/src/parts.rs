@@ -22,6 +22,12 @@ pub enum PartKind {
     Mosfet(usize),
     /// Op-amp del catalogo, per indice in [`catalog::opamps`].
     OpAmp(usize),
+    /// Regolatore del catalogo, per indice in [`catalog::regulators`].
+    Regulator(usize),
+    /// Pin di MCU o convertitore USB-seriale, per indice in [`catalog::logic_outputs`].
+    Logic(usize),
+    /// Driver di gate, per indice in [`catalog::gate_drivers`].
+    Driver(usize),
     Ground,
 }
 
@@ -42,6 +48,9 @@ impl PartKind {
                 "Ideale" => "Op-amp ideale".to_string(),
                 code => code.to_string(),
             },
+            PartKind::Regulator(i) => catalog::regulators()[i].code.to_string(),
+            PartKind::Logic(i) => catalog::logic_outputs()[i].code.to_string(),
+            PartKind::Driver(i) => catalog::gate_drivers()[i].code.to_string(),
             PartKind::Ground => "Massa".into(),
         }
     }
@@ -78,6 +87,9 @@ impl PartKind {
             PartKind::Bjt(i) => catalog::bjts()[i].kind.clone(),
             PartKind::Mosfet(i) => catalog::mosfets()[i].kind.clone(),
             PartKind::OpAmp(i) => catalog::opamps()[i].kind.clone(),
+            PartKind::Regulator(i) => catalog::regulators()[i].kind.clone(),
+            PartKind::Logic(i) => catalog::logic_outputs()[i].kind.clone(),
+            PartKind::Driver(i) => catalog::gate_drivers()[i].kind.clone(),
             PartKind::Ground => ComponentKind::Ground,
         }
     }
@@ -117,6 +129,24 @@ impl PartKind {
                 "Amplificatori operazionali",
                 (0..catalog::opamps().len()).map(PartKind::OpAmp).collect(),
             ),
+            (
+                "Regolatori di tensione",
+                (0..catalog::regulators().len())
+                    .map(PartKind::Regulator)
+                    .collect(),
+            ),
+            (
+                "Microcontrollori e USB-seriale",
+                (0..catalog::logic_outputs().len())
+                    .map(PartKind::Logic)
+                    .collect(),
+            ),
+            (
+                "Driver",
+                (0..catalog::gate_drivers().len())
+                    .map(PartKind::Driver)
+                    .collect(),
+            ),
         ]
     }
 }
@@ -128,6 +158,9 @@ pub fn family(kind: &ComponentKind) -> Vec<catalog::Part> {
         ComponentKind::Bjt { .. } => catalog::bjts(),
         ComponentKind::Mosfet { .. } => catalog::mosfets(),
         ComponentKind::OpAmp { .. } => catalog::opamps(),
+        ComponentKind::Regulator { .. } => catalog::regulators(),
+        ComponentKind::LogicOutput { .. } => catalog::logic_outputs(),
+        ComponentKind::GateDriver { .. } => catalog::gate_drivers(),
         _ => Vec::new(),
     }
 }
@@ -143,7 +176,41 @@ pub struct Field {
 pub fn fields(kind: &ComponentKind) -> Vec<Field> {
     let f = |label, unit, value| Field { label, unit, value };
     match kind {
-        ComponentKind::Ground | ComponentKind::Diode { .. } => vec![],
+        ComponentKind::Ground => vec![],
+        ComponentKind::Diode { model } if model.is_zener() => vec![
+            f("Tensione Zener", "V", model.breakdown_voltage),
+            f("Corrente di prova Izt", "A", model.breakdown_current),
+        ],
+        ComponentKind::Diode { .. } => vec![],
+        ComponentKind::Regulator { model } => vec![
+            f(
+                if model.adjustable {
+                    "Tensione di riferimento"
+                } else {
+                    "Tensione d'uscita"
+                },
+                "V",
+                model.output_voltage,
+            ),
+            f("Dropout", "V", model.dropout),
+            f("Corrente di riposo", "A", model.quiescent_current),
+            f("Resistenza d'uscita", "Ω", model.output_resistance),
+        ],
+        ComponentKind::LogicOutput {
+            model,
+            frequency,
+            duty,
+        } => vec![
+            f("Duty cycle (100 = alto, 0 = basso)", "%", duty * 100.0),
+            f("Frequenza PWM", "Hz", *frequency),
+            f("Alimentazione", "V", model.supply),
+            f("Resistenza d'uscita", "Ω", model.output_resistance),
+        ],
+        ComponentKind::GateDriver { model } => vec![
+            f("Alimentazione", "V", model.supply),
+            f("Soglia d'ingresso", "V", model.threshold),
+            f("Resistenza d'uscita", "Ω", model.output_resistance),
+        ],
         ComponentKind::Bjt { model } => vec![
             f("Guadagno β (BF)", "", model.beta_forward),
             f("Tensione di Early", "V", model.early_voltage),
@@ -199,7 +266,32 @@ pub fn fields(kind: &ComponentKind) -> Vec<Field> {
 /// Imposta il parametro `index` di un componente.
 pub fn set_field(kind: &mut ComponentKind, index: usize, value: f64) {
     match kind {
-        ComponentKind::Ground | ComponentKind::Diode { .. } => {}
+        ComponentKind::Ground => {}
+        ComponentKind::Diode { model } => match index {
+            0 => model.breakdown_voltage = value,
+            _ => model.breakdown_current = value,
+        },
+        ComponentKind::Regulator { model } => match index {
+            0 => model.output_voltage = value,
+            1 => model.dropout = value,
+            2 => model.quiescent_current = value,
+            _ => model.output_resistance = value,
+        },
+        ComponentKind::LogicOutput {
+            model,
+            frequency,
+            duty,
+        } => match index {
+            0 => *duty = (value / 100.0).clamp(0.0, 1.0),
+            1 => *frequency = value,
+            2 => model.supply = value,
+            _ => model.output_resistance = value,
+        },
+        ComponentKind::GateDriver { model } => match index {
+            0 => model.supply = value,
+            1 => model.threshold = value,
+            _ => model.output_resistance = value,
+        },
         ComponentKind::Bjt { model } => match index {
             0 => model.beta_forward = value,
             _ => model.early_voltage = value,
@@ -254,10 +346,28 @@ pub fn short_value(kind: &ComponentKind) -> String {
         ComponentKind::Resistor { resistance } => format_si(*resistance, "Ω"),
         ComponentKind::Capacitor { capacitance } => format_si(*capacitance, "F"),
         ComponentKind::Inductor { inductance } => format_si(*inductance, "H"),
+        ComponentKind::LogicOutput {
+            frequency, duty, ..
+        } => {
+            let code = catalog::code_of(kind).unwrap_or("GPIO");
+            if *duty >= 1.0 {
+                format!("{code} · alto")
+            } else if *duty <= 0.0 {
+                format!("{code} · basso")
+            } else {
+                format!(
+                    "{code} · PWM {} {:.0}%",
+                    format_si(*frequency, "Hz"),
+                    duty * 100.0
+                )
+            }
+        }
         ComponentKind::Diode { .. }
         | ComponentKind::Bjt { .. }
         | ComponentKind::Mosfet { .. }
-        | ComponentKind::OpAmp { .. } => catalog::code_of(kind)
+        | ComponentKind::OpAmp { .. }
+        | ComponentKind::Regulator { .. }
+        | ComponentKind::GateDriver { .. } => catalog::code_of(kind)
             .map(|c| if c == "Ideale" { "ideale" } else { c })
             .unwrap_or("personalizzato")
             .to_string(),
@@ -288,8 +398,13 @@ pub fn sheet_for(kind: &ComponentKind) -> &'static str {
         ComponentKind::Resistor { .. } => "resistore",
         ComponentKind::Capacitor { .. } => "condensatore",
         ComponentKind::Inductor { .. } => "induttore",
+        ComponentKind::Diode { model } if model.is_zener() => "zener",
         ComponentKind::Diode { .. } => "diodo",
+        ComponentKind::Bjt { model } if model.darlington.is_some() => "darlington",
         ComponentKind::Bjt { .. } => "transistor",
+        ComponentKind::Regulator { .. } => "regolatore",
+        ComponentKind::LogicOutput { .. } => "gpio",
+        ComponentKind::GateDriver { .. } => "driver",
         ComponentKind::Mosfet { .. } => "mosfet",
         ComponentKind::OpAmp { .. } => "opamp",
         _ => "generatori",

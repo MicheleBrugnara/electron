@@ -155,6 +155,7 @@ mod tests {
         beta_forward: 100.0,
         beta_reverse: 1.0,
         early_voltage: 50.0,
+        darlington: None,
     };
 
     /// Le derivate analitiche coincidono con quelle numeriche.

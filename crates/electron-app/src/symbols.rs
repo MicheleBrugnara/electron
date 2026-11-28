@@ -209,6 +209,14 @@ pub fn draw(frame: &mut Frame, c: &Component, p: &Placement, color: Color, width
                 &p.polygon(&[tip, (back.0 + nx, back.1 + ny), (back.0 - nx, back.1 - ny)]),
                 color,
             );
+            if model.darlington.is_some() {
+                // Darlington: la base del secondo transistor interno, sotto la prima.
+                frame.stroke(
+                    &p.line(-0.05, -0.6, -0.05, 0.6),
+                    stroke().with_width(width * 1.6),
+                );
+                frame.stroke(&p.line(-0.05, -0.1, 0.9, -0.75), stroke());
+            }
         }
         ComponentKind::Mosfet { model } => {
             frame.stroke(&Path::circle(p.point(0.25, 0.0), 1.45 * p.unit), stroke());
@@ -249,7 +257,7 @@ pub fn draw(frame: &mut Frame, c: &Component, p: &Placement, color: Color, width
             frame.stroke(&p.line(-1.75, 1.0, -1.25, 1.0), stroke());
             frame.stroke(&p.line(-1.5, 0.75, -1.5, 1.25), stroke());
         }
-        ComponentKind::Diode { .. } => {
+        ComponentKind::Diode { model } => {
             frame.stroke(&p.line(-2.0, 0.0, -0.6, 0.0), stroke());
             frame.stroke(&p.line(0.6, 0.0, 2.0, 0.0), stroke());
             frame.stroke(
@@ -257,8 +265,76 @@ pub fn draw(frame: &mut Frame, c: &Component, p: &Placement, color: Color, width
                 stroke(),
             );
             frame.stroke(&p.line(0.6, -0.65, 0.6, 0.65), stroke());
+            if model.is_zener() {
+                // Barra del catodo con le "ali" piegate.
+                frame.stroke(&p.line(0.6, -0.65, 0.3, -0.85), stroke());
+                frame.stroke(&p.line(0.6, 0.65, 0.9, 0.85), stroke());
+            }
+        }
+        ComponentKind::Regulator { model } => {
+            frame.stroke(
+                &p.polygon(&[(-2.0, -1.3), (2.0, -1.3), (2.0, 1.3), (-2.0, 1.3)]),
+                stroke(),
+            );
+            frame.stroke(&p.line(-3.0, 0.0, -2.0, 0.0), stroke());
+            frame.stroke(&p.line(2.0, 0.0, 3.0, 0.0), stroke());
+            frame.stroke(&p.line(0.0, 1.3, 0.0, 2.0), stroke());
+            let reference = if model.adjustable { "ADJ" } else { "GND" };
+            pin_text(frame, p, -1.35, 0.0, "IN", color);
+            pin_text(frame, p, 1.2, 0.0, "OUT", color);
+            pin_text(frame, p, 0.0, 0.8, reference, color);
+        }
+        ComponentKind::GateDriver { model } => {
+            frame.stroke(
+                &p.polygon(&[(-2.0, -1.5), (-2.0, 1.5), (1.6, 0.0)]),
+                stroke(),
+            );
+            frame.stroke(&p.line(-3.0, 0.0, -2.0, 0.0), stroke());
+            if model.inverting {
+                frame.stroke(&Path::circle(p.point(1.85, 0.0), 0.25 * p.unit), stroke());
+                frame.stroke(&p.line(2.1, 0.0, 3.0, 0.0), stroke());
+            } else {
+                frame.stroke(&p.line(1.6, 0.0, 3.0, 0.0), stroke());
+            }
+            // Massa dal lato inferiore del triangolo.
+            frame.stroke(&p.line(0.0, 2.0 / 3.0, 0.0, 2.0), stroke());
+        }
+        ComponentKind::LogicOutput { .. } => {
+            // Il pin di un circuito integrato: un rettangolo con un impulso digitale.
+            frame.stroke(&p.line(-2.0, 0.0, -1.0, 0.0), stroke());
+            frame.stroke(&p.line(1.0, 0.0, 2.0, 0.0), stroke());
+            frame.stroke(
+                &p.polygon(&[(-1.0, -0.8), (1.0, -0.8), (1.0, 0.8), (-1.0, 0.8)]),
+                stroke(),
+            );
+            let c0 = p.point(0.0, 0.0);
+            let u = p.unit;
+            let pulse = Path::new(|b| {
+                b.move_to(Point::new(c0.x - 0.6 * u, c0.y + 0.3 * u));
+                b.line_to(Point::new(c0.x - 0.25 * u, c0.y + 0.3 * u));
+                b.line_to(Point::new(c0.x - 0.25 * u, c0.y - 0.3 * u));
+                b.line_to(Point::new(c0.x + 0.25 * u, c0.y - 0.3 * u));
+                b.line_to(Point::new(c0.x + 0.25 * u, c0.y + 0.3 * u));
+                b.line_to(Point::new(c0.x + 0.6 * u, c0.y + 0.3 * u));
+            });
+            frame.stroke(&pulse, stroke());
+            // Pallino sul lato del pin d'uscita (terminale 0).
+            frame.fill(&Path::circle(p.point(-1.0, 0.0), 0.15 * p.unit), color);
         }
     }
+}
+
+/// Piccola scritta dentro un simbolo (non ruota con il componente).
+fn pin_text(frame: &mut Frame, p: &Placement, x: f32, y: f32, text: &str, color: Color) {
+    frame.fill_text(Text {
+        content: text.to_string(),
+        position: p.point(x, y),
+        color,
+        size: (0.42 * p.unit).clamp(7.0, 12.0).into(),
+        align_x: iced::widget::text::Alignment::Center,
+        align_y: iced::alignment::Vertical::Center,
+        ..Text::default()
+    });
 }
 
 /// Scrive un'etichetta (nome e valore) accanto al componente.
@@ -270,9 +346,18 @@ pub fn label(frame: &mut Frame, c: &Component, p: &Placement, lines: &[String], 
     // Componenti a tre terminali: etichetta in alto a destra, fuori dal simbolo.
     if matches!(
         c.kind,
-        ComponentKind::Bjt { .. } | ComponentKind::Mosfet { .. } | ComponentKind::OpAmp { .. }
+        ComponentKind::Bjt { .. }
+            | ComponentKind::Mosfet { .. }
+            | ComponentKind::OpAmp { .. }
+            | ComponentKind::Regulator { .. }
+            | ComponentKind::GateDriver { .. }
     ) {
-        let extent = if matches!(c.kind, ComponentKind::OpAmp { .. }) {
+        let extent = if matches!(
+            c.kind,
+            ComponentKind::OpAmp { .. }
+                | ComponentKind::Regulator { .. }
+                | ComponentKind::GateDriver { .. }
+        ) {
             2.2
         } else {
             1.8
