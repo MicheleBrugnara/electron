@@ -12,8 +12,9 @@ pub mod schematic;
 pub mod units;
 
 pub use component::{
-    BjtModel, BjtPolarity, ComponentKind, Darlington, DiodeModel, DriverModel, LogicModel,
-    MosChannel, MosfetModel, OpAmpModel, RegulatorModel, Waveform,
+    BjtModel, BjtPolarity, ComponentKind, Darlington, DiodeModel, DriverModel, GateFunction,
+    LogicFamily, LogicModel, MosChannel, MosfetModel, OpAmpModel, RegulatorModel, TimerModel,
+    Waveform,
 };
 pub use netlist::{Element, Netlist, NetlistError, NodeId, GROUND};
 pub use schematic::{Component, ComponentId, Point, Rotation, Schematic, Wire};

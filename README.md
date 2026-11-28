@@ -34,6 +34,10 @@ Applicazione desktop in Rust per macOS e Windows.
   - pin GPIO di ATmega328P, ESP32, RP2040, STM32F103 e il TXD dell'FT232RL (livelli e
     resistenza d'uscita reali, fissi o in PWM);
   - driver di gate TC4420 e TC4429;
+  - porte logiche 74HC00, 74HC02, 74HC04, 74HC08, 74HC32, 74HC86, il trigger di Schmitt
+    74HC14 e le singole 74LVC1G a 3,3 V;
+  - flip-flop D 74HC74 e 74LVC1G79;
+  - timer NE555 e TLC555;
   - valori standard E12/E24.
 - **Modelli di progetto** da inserire nello schema, ognuno con la sua scheda su come si
   scelgono i valori: alimentazione 5 V → 3,3 V con LDO, LED su un GPIO, MOSFET low-side
@@ -41,6 +45,9 @@ Applicazione desktop in Rust per macOS e Windows.
   gate per MOSFET di potenza.
 - Il multimetro mostra la **zona di funzionamento** dei transistor, se un regolatore è in
   dropout e se un pin del microcontrollore eroga più corrente di quella garantita.
+- **Logica digitale** nel transitorio: porte con soglie, resistenza d'uscita e trigger di
+  Schmitt, flip-flop sul fronte di salita, timer 555. Esempi pronti: astabile con NE555,
+  oscillatore con 74HC14, contatore a 2 bit.
 - **Schede di teoria** in italiano per ogni componente.
 - Salvataggio e apertura degli schemi (file `.electron`, testo leggibile).
 

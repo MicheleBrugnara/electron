@@ -129,6 +129,21 @@ pub const SHEETS: &[Sheet] = &[
         title: "Sweep DC",
         body: include_str!("../schede/sweep.md"),
     },
+    Sheet {
+        id: "porte",
+        title: "Porte logiche",
+        body: include_str!("../schede/porte.md"),
+    },
+    Sheet {
+        id: "flipflop",
+        title: "Flip-flop D",
+        body: include_str!("../schede/flipflop.md"),
+    },
+    Sheet {
+        id: "timer555",
+        title: "Il timer 555",
+        body: include_str!("../schede/timer555.md"),
+    },
 ];
 
 /// Cerca una scheda per identificatore.

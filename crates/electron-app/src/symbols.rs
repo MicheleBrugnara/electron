@@ -323,6 +323,102 @@ pub fn draw(frame: &mut Frame, c: &Component, p: &Placement, color: Color, width
             // Massa dal lato inferiore del triangolo.
             frame.stroke(&p.line(0.0, 2.0 / 3.0, 0.0, 2.0), stroke());
         }
+        ComponentKind::LogicGate { function, .. } => {
+            use electron_core::GateFunction as F;
+            // Simbolo IEC: rettangolo con la funzione scritta dentro, pallino se negata.
+            frame.stroke(
+                &p.polygon(&[(-1.5, -1.6), (1.5, -1.6), (1.5, 1.6), (-1.5, 1.6)]),
+                stroke(),
+            );
+            if function.inputs() == 1 {
+                frame.stroke(&p.line(-3.0, 0.0, -1.5, 0.0), stroke());
+            } else {
+                frame.stroke(&p.line(-3.0, -1.0, -1.5, -1.0), stroke());
+                frame.stroke(&p.line(-3.0, 1.0, -1.5, 1.0), stroke());
+            }
+            let negated = matches!(function, F::Not | F::SchmittNot | F::Nand | F::Nor);
+            if negated {
+                frame.stroke(&Path::circle(p.point(1.8, 0.0), 0.3 * p.unit), stroke());
+                frame.stroke(&p.line(2.1, 0.0, 3.0, 0.0), stroke());
+            } else {
+                frame.stroke(&p.line(1.5, 0.0, 3.0, 0.0), stroke());
+            }
+            let sign = match function {
+                F::And | F::Nand => "&",
+                F::Or | F::Nor => "≥1",
+                F::Xor => "=1",
+                F::Not | F::SchmittNot => "1",
+            };
+            let y = if *function == F::SchmittNot {
+                -0.5
+            } else {
+                0.0
+            };
+            big_text(frame, p, 0.0, y, sign, color);
+            if *function == F::SchmittNot {
+                // Il ciclo d'isteresi.
+                let h = [
+                    (-0.6, 0.9),
+                    (0.2, 0.9),
+                    (0.2, 0.3),
+                    (0.6, 0.3),
+                    (-0.2, 0.3),
+                    (-0.2, 0.9),
+                ];
+                let path = Path::new(|b| {
+                    for (i, &(x, y)) in h.iter().enumerate() {
+                        if i == 0 {
+                            b.move_to(p.point(x, y));
+                        } else {
+                            b.line_to(p.point(x, y));
+                        }
+                    }
+                });
+                frame.stroke(&path, stroke());
+            }
+        }
+        ComponentKind::FlipFlop { .. } => {
+            frame.stroke(
+                &p.polygon(&[(-1.8, -2.0), (1.8, -2.0), (1.8, 2.0), (-1.8, 2.0)]),
+                stroke(),
+            );
+            frame.stroke(&p.line(-3.0, -1.0, -1.8, -1.0), stroke());
+            frame.stroke(&p.line(-3.0, 1.0, -1.8, 1.0), stroke());
+            frame.stroke(&p.line(1.8, -1.0, 3.0, -1.0), stroke());
+            frame.stroke(&p.line(1.8, 1.0, 3.0, 1.0), stroke());
+            // Triangolo del fronte sul clock.
+            frame.stroke(
+                &Path::new(|b| {
+                    b.move_to(p.point(-1.8, 0.65));
+                    b.line_to(p.point(-1.3, 1.0));
+                    b.line_to(p.point(-1.8, 1.35));
+                }),
+                stroke(),
+            );
+            pin_text(frame, p, -1.3, -1.0, "D", color);
+            pin_text(frame, p, -0.75, 1.0, "C", color);
+            pin_text(frame, p, 1.3, -1.0, "Q", color);
+            pin_text(frame, p, 1.3, 1.0, "Q̄", color);
+        }
+        ComponentKind::Timer { .. } => {
+            frame.stroke(
+                &p.polygon(&[(-2.8, -3.0), (2.8, -3.0), (2.8, 3.0), (-2.8, 3.0)]),
+                stroke(),
+            );
+            frame.stroke(&p.line(0.0, -4.0, 0.0, -3.0), stroke());
+            frame.stroke(&p.line(0.0, 3.0, 0.0, 4.0), stroke());
+            for y in [-2.0, 0.0, 2.0] {
+                frame.stroke(&p.line(-4.0, y, -2.8, y), stroke());
+            }
+            frame.stroke(&p.line(2.8, 0.0, 4.0, 0.0), stroke());
+            pin_text(frame, p, 0.0, -2.5, "VCC", color);
+            pin_text(frame, p, 0.0, 2.5, "GND", color);
+            pin_text(frame, p, -2.0, -2.0, "DIS", color);
+            pin_text(frame, p, -2.0, 0.0, "THR", color);
+            pin_text(frame, p, -1.9, 2.0, "TRIG", color);
+            pin_text(frame, p, 2.0, 0.0, "OUT", color);
+            big_text(frame, p, 0.2, -0.9, "555", color);
+        }
         ComponentKind::LogicOutput { .. } => {
             // Il pin di un circuito integrato: un rettangolo con un impulso digitale.
             frame.stroke(&p.line(-2.0, 0.0, -1.0, 0.0), stroke());
@@ -346,6 +442,19 @@ pub fn draw(frame: &mut Frame, c: &Component, p: &Placement, color: Color, width
             frame.fill(&Path::circle(p.point(-1.0, 0.0), 0.15 * p.unit), color);
         }
     }
+}
+
+/// Scritta grande al centro di un simbolo, come la funzione di una porta logica.
+fn big_text(frame: &mut Frame, p: &Placement, x: f32, y: f32, text: &str, color: Color) {
+    frame.fill_text(Text {
+        content: text.to_string(),
+        position: p.point(x, y),
+        color,
+        size: (0.85 * p.unit).clamp(9.0, 22.0).into(),
+        align_x: iced::widget::text::Alignment::Center,
+        align_y: iced::alignment::Vertical::Center,
+        ..Text::default()
+    });
 }
 
 /// Piccola scritta dentro un simbolo (non ruota con il componente).
@@ -375,16 +484,18 @@ pub fn label(frame: &mut Frame, c: &Component, p: &Placement, lines: &[String], 
             | ComponentKind::OpAmp { .. }
             | ComponentKind::Regulator { .. }
             | ComponentKind::GateDriver { .. }
+            | ComponentKind::LogicGate { .. }
+            | ComponentKind::FlipFlop { .. }
+            | ComponentKind::Timer { .. }
     ) {
-        let extent = if matches!(
-            c.kind,
+        let extent = match c.kind {
+            ComponentKind::Timer { .. } => 3.4,
+            ComponentKind::FlipFlop { .. } => 2.6,
             ComponentKind::OpAmp { .. }
-                | ComponentKind::Regulator { .. }
-                | ComponentKind::GateDriver { .. }
-        ) {
-            2.2
-        } else {
-            1.8
+            | ComponentKind::Regulator { .. }
+            | ComponentKind::GateDriver { .. }
+            | ComponentKind::LogicGate { .. } => 2.2,
+            _ => 1.8,
         };
         for (i, line) in lines.iter().enumerate() {
             frame.fill_text(Text {

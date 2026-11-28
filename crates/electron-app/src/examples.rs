@@ -55,6 +55,27 @@ pub const EXAMPLES: &[Example] = &[
         t_step: "2u",
         probes: &[(6, 8), (22, 5)],
     },
+    Example {
+        title: "Oscillatore astabile con NE555",
+        build: astable_555,
+        t_stop: "5m",
+        t_step: "1u",
+        probes: &[(12, 12), (20, 10)],
+    },
+    Example {
+        title: "Oscillatore con 74HC14",
+        build: schmitt_oscillator,
+        t_stop: "5m",
+        t_step: "1u",
+        probes: &[(8, 6), (16, 6)],
+    },
+    Example {
+        title: "Contatore a 2 bit (74HC74)",
+        build: counter,
+        t_stop: "10m",
+        t_step: "5u",
+        probes: &[(15, 5), (27, 5)],
+    },
 ];
 
 /// Un componente del catalogo, per sigla.
@@ -211,6 +232,100 @@ fn common_emitter() -> Schematic {
     wires(&mut s, &[(22, 5), (22, 7)]);
     wires(&mut s, &[(22, 11), (22, 14)]);
     wires(&mut s, &[(2, 14), (22, 14)]);
+    s
+}
+
+fn astable_555() -> Schematic {
+    use electron_core::catalog::{diodes, timers};
+    let mut s = Schematic::new();
+    source(&mut s, Waveform::Dc(9.0));
+    // 555 al centro: VCC (16, 6), GND (16, 14), DIS (12, 8), THR (12, 10), TRIG (12, 12),
+    // OUT (20, 10).
+    s.add(part(timers(), "NE555"), Point::new(16, 10), Rotation::R0);
+    wires(&mut s, &[(4, 4), (4, 2), (16, 2), (16, 6)]);
+    // R1 dall'alimentazione a DIS, R2 da DIS al condensatore.
+    s.add(r(1e3), Point::new(9, 4), Rotation::R90);
+    s.add(r(10e3), Point::new(9, 10), Rotation::R90);
+    s.add(
+        ComponentKind::Capacitor {
+            capacitance: 100e-9,
+        },
+        Point::new(9, 14),
+        Rotation::R90,
+    );
+    wires(&mut s, &[(9, 6), (9, 8), (12, 8)]);
+    wires(&mut s, &[(9, 12), (12, 12), (12, 10)]);
+    // Uscita su un LED con 1 kΩ in serie.
+    s.add(r(1e3), Point::new(22, 10), Rotation::R0);
+    s.add(
+        part(diodes(), "LED rosso 5 mm"),
+        Point::new(24, 14),
+        Rotation::R90,
+    );
+    wires(&mut s, &[(24, 10), (24, 12)]);
+    // Massa comune in basso.
+    wires(&mut s, &[(4, 12), (4, 18), (9, 18), (16, 18), (24, 18)]);
+    wires(&mut s, &[(9, 16), (9, 18)]);
+    wires(&mut s, &[(16, 14), (16, 18)]);
+    wires(&mut s, &[(24, 16), (24, 18)]);
+    s
+}
+
+fn schmitt_oscillator() -> Schematic {
+    use electron_core::catalog::logic_gates;
+    let mut s = Schematic::new();
+    s.add(
+        part(logic_gates(), "74HC14"),
+        Point::new(12, 6),
+        Rotation::R0,
+    );
+    // Resistenza di retroazione dall'uscita all'ingresso, condensatore verso massa.
+    s.add(r(10e3), Point::new(12, 2), Rotation::R0);
+    wires(&mut s, &[(15, 6), (16, 6), (16, 2), (14, 2)]);
+    wires(&mut s, &[(10, 2), (8, 2), (8, 6), (9, 6)]);
+    s.add(
+        ComponentKind::Capacitor {
+            capacitance: 100e-9,
+        },
+        Point::new(8, 8),
+        Rotation::R90,
+    );
+    s.add(ComponentKind::Ground, Point::new(8, 12), Rotation::R0);
+    wires(&mut s, &[(8, 10), (8, 12)]);
+    s
+}
+
+fn counter() -> Schematic {
+    use electron_core::catalog::flip_flops;
+    let mut s = Schematic::new();
+    source(
+        &mut s,
+        Waveform::Square {
+            low: 0.0,
+            high: 5.0,
+            frequency: 1e3,
+            duty: 0.5,
+        },
+    );
+    // Due flip-flop con Q̄ riportato su D: ognuno divide per 2. Il secondo prende il clock
+    // da Q̄ del primo, così i due Q contano in avanti 0, 1, 2, 3.
+    s.add(
+        part(flip_flops(), "74HC74"),
+        Point::new(12, 6),
+        Rotation::R0,
+    );
+    s.add(
+        part(flip_flops(), "74HC74"),
+        Point::new(24, 6),
+        Rotation::R0,
+    );
+    wires(&mut s, &[(4, 4), (6, 4), (6, 7), (9, 7)]);
+    wires(&mut s, &[(15, 7), (17, 7), (17, 2), (8, 2), (8, 5), (9, 5)]);
+    wires(&mut s, &[(17, 7), (21, 7)]);
+    wires(
+        &mut s,
+        &[(27, 7), (29, 7), (29, 2), (20, 2), (20, 5), (21, 5)],
+    );
     s
 }
 

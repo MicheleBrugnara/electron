@@ -29,6 +29,12 @@ pub enum PartKind {
     Logic(usize),
     /// Driver di gate, per indice in [`catalog::gate_drivers`].
     Driver(usize),
+    /// Porta logica, per indice in [`catalog::logic_gates`].
+    Gate(usize),
+    /// Flip-flop, per indice in [`catalog::flip_flops`].
+    FlipFlop(usize),
+    /// Timer, per indice in [`catalog::timers`].
+    Timer(usize),
     Ground,
 }
 
@@ -53,6 +59,17 @@ impl PartKind {
             PartKind::Regulator(i) => catalog::regulators()[i].code.to_string(),
             PartKind::Logic(i) => catalog::logic_outputs()[i].code.to_string(),
             PartKind::Driver(i) => catalog::gate_drivers()[i].code.to_string(),
+            PartKind::Gate(i) => {
+                let p = &catalog::logic_gates()[i];
+                match &p.kind {
+                    ComponentKind::LogicGate { function, .. } => {
+                        format!("{} ({})", p.code, gate_short(*function))
+                    }
+                    _ => p.code.to_string(),
+                }
+            }
+            PartKind::FlipFlop(i) => format!("{} (flip-flop D)", catalog::flip_flops()[i].code),
+            PartKind::Timer(i) => catalog::timers()[i].code.to_string(),
             PartKind::Ground => "Massa".into(),
         }
     }
@@ -99,6 +116,9 @@ impl PartKind {
             PartKind::Regulator(i) => catalog::regulators()[i].kind.clone(),
             PartKind::Logic(i) => catalog::logic_outputs()[i].kind.clone(),
             PartKind::Driver(i) => catalog::gate_drivers()[i].kind.clone(),
+            PartKind::Gate(i) => catalog::logic_gates()[i].kind.clone(),
+            PartKind::FlipFlop(i) => catalog::flip_flops()[i].kind.clone(),
+            PartKind::Timer(i) => catalog::timers()[i].kind.clone(),
             PartKind::Ground => ComponentKind::Ground,
         }
     }
@@ -157,7 +177,32 @@ impl PartKind {
                     .map(PartKind::Driver)
                     .collect(),
             ),
+            (
+                "Logica digitale",
+                (0..catalog::logic_gates().len())
+                    .map(PartKind::Gate)
+                    .chain((0..catalog::flip_flops().len()).map(PartKind::FlipFlop))
+                    .collect(),
+            ),
+            (
+                "Timer",
+                (0..catalog::timers().len()).map(PartKind::Timer).collect(),
+            ),
         ]
+    }
+}
+
+/// Nome breve della funzione di una porta, per la tavolozza.
+fn gate_short(f: electron_core::GateFunction) -> &'static str {
+    use electron_core::GateFunction as F;
+    match f {
+        F::Not => "NOT",
+        F::SchmittNot => "NOT Schmitt",
+        F::And => "AND",
+        F::Nand => "NAND",
+        F::Or => "OR",
+        F::Nor => "NOR",
+        F::Xor => "XOR",
     }
 }
 
@@ -171,6 +216,9 @@ pub fn family(kind: &ComponentKind) -> Vec<catalog::Part> {
         ComponentKind::Regulator { .. } => catalog::regulators(),
         ComponentKind::LogicOutput { .. } => catalog::logic_outputs(),
         ComponentKind::GateDriver { .. } => catalog::gate_drivers(),
+        ComponentKind::LogicGate { .. } => catalog::logic_gates(),
+        ComponentKind::FlipFlop { .. } => catalog::flip_flops(),
+        ComponentKind::Timer { .. } => catalog::timers(),
         _ => Vec::new(),
     }
 }
@@ -220,6 +268,27 @@ pub fn fields(kind: &ComponentKind) -> Vec<Field> {
             f("Alimentazione", "V", model.supply),
             f("Soglia d'ingresso", "V", model.threshold),
             f("Resistenza d'uscita", "Ω", model.output_resistance),
+        ],
+        ComponentKind::LogicGate { model, function }
+            if *function == electron_core::GateFunction::SchmittNot =>
+        {
+            vec![
+                f("Alimentazione", "V", model.supply),
+                f("Centro delle soglie", "V", model.threshold),
+                f("Isteresi", "V", model.hysteresis),
+                f("Resistenza d'uscita", "Ω", model.output_resistance),
+            ]
+        }
+        ComponentKind::LogicGate { model, .. } | ComponentKind::FlipFlop { model } => vec![
+            f("Alimentazione", "V", model.supply),
+            f("Soglia d'ingresso", "V", model.threshold),
+            f("Resistenza d'uscita", "Ω", model.output_resistance),
+        ],
+        ComponentKind::Timer { model } => vec![
+            f("Caduta del livello alto", "V", model.high_drop),
+            f("Resistenza d'uscita", "Ω", model.output_resistance),
+            f("Resistenza di scarica", "Ω", model.discharge_resistance),
+            f("Corrente di riposo", "A", model.quiescent_current),
         ],
         ComponentKind::Bjt { model } => vec![
             f("Guadagno β (BF)", "", model.beta_forward),
@@ -316,6 +385,27 @@ pub fn set_field(kind: &mut ComponentKind, index: usize, value: f64) {
             1 => model.threshold = value,
             _ => model.output_resistance = value,
         },
+        ComponentKind::LogicGate { model, function }
+            if *function == electron_core::GateFunction::SchmittNot =>
+        {
+            match index {
+                0 => model.supply = value,
+                1 => model.threshold = value,
+                2 => model.hysteresis = value,
+                _ => model.output_resistance = value,
+            }
+        }
+        ComponentKind::LogicGate { model, .. } | ComponentKind::FlipFlop { model } => match index {
+            0 => model.supply = value,
+            1 => model.threshold = value,
+            _ => model.output_resistance = value,
+        },
+        ComponentKind::Timer { model } => match index {
+            0 => model.high_drop = value,
+            1 => model.output_resistance = value,
+            2 => model.discharge_resistance = value,
+            _ => model.quiescent_current = value,
+        },
         ComponentKind::Bjt { model } => match index {
             0 => model.beta_forward = value,
             _ => model.early_voltage = value,
@@ -405,7 +495,10 @@ pub fn short_value(kind: &ComponentKind) -> String {
         | ComponentKind::Mosfet { .. }
         | ComponentKind::OpAmp { .. }
         | ComponentKind::Regulator { .. }
-        | ComponentKind::GateDriver { .. } => catalog::code_of(kind)
+        | ComponentKind::GateDriver { .. }
+        | ComponentKind::LogicGate { .. }
+        | ComponentKind::FlipFlop { .. }
+        | ComponentKind::Timer { .. } => catalog::code_of(kind)
             .map(|c| if c == "Ideale" { "ideale" } else { c })
             .unwrap_or("personalizzato")
             .to_string(),
@@ -449,6 +542,9 @@ pub fn sheet_for(kind: &ComponentKind) -> &'static str {
         ComponentKind::Regulator { .. } => "regolatore",
         ComponentKind::LogicOutput { .. } => "gpio",
         ComponentKind::GateDriver { .. } => "driver",
+        ComponentKind::LogicGate { .. } => "porte",
+        ComponentKind::FlipFlop { .. } => "flipflop",
+        ComponentKind::Timer { .. } => "timer555",
         ComponentKind::Mosfet { .. } => "mosfet",
         ComponentKind::OpAmp { .. } => "opamp",
         _ => "generatori",

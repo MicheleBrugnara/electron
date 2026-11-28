@@ -407,6 +407,13 @@ impl App {
             app.schematic = electron_core::Schematic::new();
             app.insert_template(t);
         }
+        // ELECTRON_SCHEDA=id apre una scheda di teoria (per le schermate).
+        if let Some(sheet) = std::env::var("ELECTRON_SCHEDA")
+            .ok()
+            .and_then(|id| electron_learn::sheet(&id))
+        {
+            let _ = app.update(Message::ShowSheet(sheet.id));
+        }
         // ELECTRON_STRUMENTO=n apre lo strumento n del pannello in basso (per le schermate).
         if let Some(i) = std::env::var("ELECTRON_STRUMENTO")
             .ok()
@@ -640,6 +647,46 @@ impl App {
                 fv(v(1) - v(2)),
                 fa(-i[1])
             ),
+            ComponentKind::LogicGate { model, function } => {
+                let bit = |volt: f64| if volt > model.threshold { 1 } else { 0 };
+                let names = ["A", "B"];
+                let mut text = format!("{} · {}", e.name, function.name());
+                for (k, name) in names.iter().enumerate().take(function.inputs()) {
+                    text += &format!("\n{name} = {} ({})", bit(v(k)), fv(v(k)));
+                }
+                let out = function.inputs();
+                text += &format!(
+                    "\nuscita = {} ({}), I = {}",
+                    bit(v(out)),
+                    fv(v(out)),
+                    fa(-i[out])
+                );
+                text
+            }
+            ComponentKind::FlipFlop { .. } => format!(
+                "{}\nD = {}\nCLK = {}\nQ = {}, Q̄ = {}\nLo stato cambia sui fronti di salita del \
+                 clock: guardalo con l'oscilloscopio.",
+                e.name,
+                fv(v(0)),
+                fv(v(1)),
+                fv(v(2)),
+                fv(v(3))
+            ),
+            ComponentKind::Timer { .. } => {
+                let vcc = v(0) - v(1);
+                format!(
+                    "{}\nVCC = {}\nsoglie: {} e {}\nTRIG = {}, THR = {}\nOUT = {}\n\
+                     consumo = {}",
+                    e.name,
+                    fv(vcc),
+                    fv(vcc / 3.0),
+                    fv(2.0 * vcc / 3.0),
+                    fv(v(2) - v(1)),
+                    fv(v(3) - v(1)),
+                    fv(v(5) - v(1)),
+                    fa(i[0])
+                )
+            }
             _ => {
                 let volt = v(0) - v(1);
                 let p = volt * i[0];
