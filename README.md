@@ -7,7 +7,11 @@ Applicazione desktop in Rust per macOS e Windows.
 
 ## Cosa fa oggi
 
-- **Editor dello schema** su griglia: componenti, fili, rotazione, trascinamento, zoom.
+- **Editor dello schema** su griglia: componenti, fili, rotazione, trascinamento (i fili
+  collegati seguono il componente), zoom, **annulla e ripeti** (Cmd/Ctrl+Z,
+  Cmd/Ctrl+Shift+Z).
+- **Correnti animate** nei fili: i puntini scorrono nel verso della corrente, più veloci
+  dove è più forte (pulsante "Correnti").
 - **Punto di lavoro DC** ricalcolato a ogni modifica, con i fili colorati in base alla tensione.
 - **Multimetro**: passa con il mouse su un filo o su un componente per leggere V, I e P.
 - **Transitorio** con **oscilloscopio** a due canali (strumento Sonda).

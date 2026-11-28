@@ -2,6 +2,8 @@
 
 mod editor;
 mod examples;
+mod flow;
+mod history;
 mod parts;
 mod scope;
 mod symbols;
@@ -144,6 +146,10 @@ pub enum Message {
     SavedTo(Option<PathBuf>),
     LoadExample(usize),
     InsertTemplate(usize),
+    Undo,
+    Redo,
+    ToggleCurrents,
+    Tick(std::time::Instant),
     ShowPanel(Panel),
     ShowSheet(&'static str),
     Link(markdown::Uri),
@@ -170,6 +176,68 @@ pub struct App {
     sheet_items: Vec<markdown::Item>,
     file: Option<PathBuf>,
     status: Option<String>,
+    history: history::History,
+    /// Fili collegati al componente che si sta trascinando.
+    drag_wires: Option<DragWires>,
+    /// Corrente in ogni tratto di filo, nel punto di lavoro.
+    flows: Vec<flow::Flow>,
+    show_currents: bool,
+    /// Tempo dell'animazione delle correnti, in secondi.
+    anim_time: f32,
+}
+
+/// I fili com'erano all'inizio di un trascinamento e, per quelli collegati al componente,
+/// a quale suo terminale è attaccato ciascun estremo.
+struct DragWires {
+    original: Vec<electron_core::Wire>,
+    attached: Vec<(usize, Option<usize>, Option<usize>)>,
+}
+
+impl DragWires {
+    fn new(wires: &[electron_core::Wire], pins: &[GridPoint]) -> Self {
+        let pin_of = |p: GridPoint| pins.iter().position(|&q| q == p);
+        DragWires {
+            original: wires.to_vec(),
+            attached: wires
+                .iter()
+                .enumerate()
+                .filter_map(|(i, w)| {
+                    let (a, b) = (pin_of(w.a), pin_of(w.b));
+                    (a.is_some() || b.is_some()).then_some((i, a, b))
+                })
+                .collect(),
+        }
+    }
+
+    /// I fili con gli estremi attaccati ai terminali spostati in `pins`. Un filo che non
+    /// sarebbe più orizzontale o verticale diventa una "L".
+    fn rerouted(&self, pins: &[GridPoint]) -> Vec<electron_core::Wire> {
+        let mut out = Vec::new();
+        for (i, w) in self.original.iter().enumerate() {
+            let Some(&(_, a, b)) = self.attached.iter().find(|(k, ..)| *k == i) else {
+                out.push(*w);
+                continue;
+            };
+            let (fixed_a, fixed_b) = (a.is_none(), b.is_none());
+            let na = a.map_or(w.a, |k| pins[k]);
+            let nb = b.map_or(w.b, |k| pins[k]);
+            let segments = if na.x == nb.x || na.y == nb.y {
+                vec![(na, nb)]
+            } else if fixed_a || !fixed_b {
+                editor::orthogonal(na, nb)
+            } else {
+                // L'estremo fermo è `b`: la "L" parte da lì.
+                editor::orthogonal(nb, na)
+            };
+            out.extend(
+                segments
+                    .into_iter()
+                    .filter(|(p, q)| p != q)
+                    .map(|(p, q)| electron_core::Wire::new(p, q)),
+            );
+        }
+        out
+    }
 }
 
 impl App {
@@ -194,6 +262,11 @@ impl App {
             sheet_items: Vec::new(),
             file: None,
             status: None,
+            history: history::History::new(&Schematic::new()),
+            drag_wires: None,
+            flows: Vec::new(),
+            show_currents: true,
+            anim_time: 0.0,
         };
         // ELECTRON_ESEMPIO=n apre l'esempio n all'avvio (utile per prove e schermate).
         let example = std::env::var("ELECTRON_ESEMPIO")
@@ -211,6 +284,8 @@ impl App {
             app.schematic = electron_core::Schematic::new();
             app.insert_template(t);
         }
+        // L'esempio aperto all'avvio è il punto di partenza: non si annulla.
+        app.history = history::History::new(&app.schematic);
         app
     }
 
@@ -227,7 +302,13 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        event::listen_with(|event, status, _window| {
+        let animate = self.show_currents && self.flows.iter().any(|f| f.current.abs() > 1e-9);
+        let tick = if animate {
+            iced::time::every(std::time::Duration::from_millis(33)).map(Message::Tick)
+        } else {
+            Subscription::none()
+        };
+        let keys = event::listen_with(|event, status, _window| {
             if status == event::Status::Captured {
                 return None;
             }
@@ -236,6 +317,11 @@ impl App {
                 return None;
             };
             match key.as_ref() {
+                Key::Character("z" | "Z") if modifiers.command() && modifiers.shift() => {
+                    Some(Message::Redo)
+                }
+                Key::Character("z") if modifiers.command() => Some(Message::Undo),
+                Key::Character("y") if modifiers.command() => Some(Message::Redo),
                 Key::Character("s") if modifiers.command() => Some(Message::Save),
                 Key::Character("o") if modifiers.command() => Some(Message::Open),
                 Key::Character("r") => Some(Message::Rotate),
@@ -246,7 +332,8 @@ impl App {
                 Key::Named(Named::Escape) => Some(Message::Cancel),
                 _ => None,
             }
-        })
+        });
+        Subscription::batch([keys, tick])
     }
 
     // ---- Interrogazioni usate dall'editor ----
@@ -434,8 +521,37 @@ impl App {
 
     // ---- Aggiornamento ----
 
-    /// Da chiamare dopo ogni modifica dello schema: ricalcola il punto di lavoro.
+    /// Da chiamare dopo ogni modifica dello schema: la registra per annulla/ripeti e
+    /// ricalcola il punto di lavoro.
     fn changed(&mut self) {
+        self.changed_merging(None);
+    }
+
+    /// Come [`App::changed`], ma le modifiche consecutive con la stessa chiave diventano un
+    /// solo passo da annullare.
+    fn changed_merging(&mut self, key: Option<history::MergeKey>) {
+        self.history.commit(&self.schematic, key);
+        self.recompute();
+    }
+
+    /// Torna allo schema `s` (annulla o ripeti) senza registrare una modifica.
+    fn restore(&mut self, s: Schematic) {
+        self.schematic = s;
+        if self
+            .selected
+            .is_some_and(|id| self.schematic.component(id).is_none())
+        {
+            self.selected = None;
+        }
+        self.selected_wire = None;
+        self.dragging = None;
+        self.drag_wires = None;
+        self.wire_start = None;
+        self.recompute();
+    }
+
+    /// Ricalcola il punto di lavoro e le correnti nei fili.
+    fn recompute(&mut self) {
         self.transient = None;
         self.dc = match Netlist::from_schematic(&self.schematic) {
             Ok(n) => Some(
@@ -445,6 +561,10 @@ impl App {
             ),
             Err(electron_core::NetlistError::Empty) => None,
             Err(e) => Some(Err(e.to_string())),
+        };
+        self.flows = match &self.dc {
+            Some(Ok((n, op))) => flow::wire_flows(&self.schematic, n, &op.terminal_currents),
+            _ => Vec::new(),
         };
         self.refresh_fields();
     }
@@ -580,6 +700,12 @@ impl App {
                     match hit {
                         Some((id, pos)) => {
                             self.select(Some(id));
+                            let pins = self
+                                .schematic
+                                .component(id)
+                                .map(|c| c.pins())
+                                .unwrap_or_default();
+                            self.drag_wires = Some(DragWires::new(&self.schematic.wires, &pins));
                             self.dragging =
                                 Some((id, GridPoint::new(snapped.x - pos.x, snapped.y - pos.y)));
                             self.moved = false;
@@ -634,11 +760,16 @@ impl App {
                         if c.position != new {
                             c.position = new;
                             self.moved = true;
+                            let pins = c.pins();
+                            if let Some(d) = &self.drag_wires {
+                                self.schematic.wires = d.rerouted(&pins);
+                            }
                         }
                     }
                 }
             }
             Message::Released => {
+                self.drag_wires = None;
                 if self.dragging.take().is_some() && self.moved {
                     self.changed();
                 }
@@ -659,7 +790,12 @@ impl App {
                     .selected
                     .and_then(|id| self.schematic.component_mut(id))
                 {
+                    // I fili collegati seguono i terminali nella nuova posizione.
+                    let before = c.pins();
                     c.rotation = c.rotation.next();
+                    let after = c.pins();
+                    let wires = DragWires::new(&self.schematic.wires, &before);
+                    self.schematic.wires = wires.rerouted(&after);
                     self.changed();
                 }
             }
@@ -682,8 +818,9 @@ impl App {
                         .and_then(|id| self.schematic.component_mut(id)),
                 ) {
                     parts::set_field(&mut c.kind, i, v);
+                    let key = (c.id, i);
                     let inputs = std::mem::take(&mut self.field_inputs);
-                    self.changed();
+                    self.changed_merging(Some(key));
                     // Conserva il testo che si sta scrivendo.
                     self.field_inputs = inputs;
                 }
@@ -768,6 +905,23 @@ impl App {
             Message::SavedTo(None) => {}
             Message::LoadExample(i) => self.load_example(i),
             Message::InsertTemplate(i) => self.insert_template(i),
+            Message::Undo => {
+                if let Some(s) = self.history.undo() {
+                    self.restore(s);
+                    self.status = Some("Annullato".into());
+                }
+            }
+            Message::Redo => {
+                if let Some(s) = self.history.redo() {
+                    self.restore(s);
+                    self.status = Some("Ripetuto".into());
+                }
+            }
+            Message::ToggleCurrents => self.show_currents = !self.show_currents,
+            Message::Tick(_) => {
+                // Circa 30 fotogrammi al secondo; il tempo esatto non conta.
+                self.anim_time = (self.anim_time + 1.0 / 30.0) % 3600.0;
+            }
             Message::ShowPanel(p) => self.panel = p,
             Message::ShowSheet(id) => {
                 self.set_sheet(id);
@@ -835,10 +989,26 @@ impl App {
             button(text("Salva").size(14))
                 .style(button::text)
                 .on_press(Message::Save),
+            space::horizontal().width(12),
+            button(text("↶ Annulla").size(14))
+                .style(button::text)
+                .on_press_maybe(self.history.can_undo().then_some(Message::Undo)),
+            button(text("↷ Ripeti").size(14))
+                .style(button::text)
+                .on_press_maybe(self.history.can_redo().then_some(Message::Redo)),
             space::horizontal().width(24),
             tool("Seleziona (V)", Tool::Select),
             tool("Filo (W)", Tool::Wire),
             tool("Sonda (P)", Tool::Probe),
+            space::horizontal().width(12),
+            button(text("Correnti").size(14))
+                .padding([6, 12])
+                .style(if self.show_currents {
+                    button::primary
+                } else {
+                    button::secondary
+                })
+                .on_press(Message::ToggleCurrents),
             space::horizontal(),
             text(self.status.clone().unwrap_or_default())
                 .size(13)

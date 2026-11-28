@@ -290,6 +290,40 @@ impl canvas::Program<Message> for Editor<'_> {
             );
         }
 
+        // Correnti: puntini che scorrono nel verso della corrente convenzionale, più veloci
+        // dove la corrente è più forte (in scala logaritmica, da 1 µA in su).
+        if app.show_currents {
+            let dot = Color::from_rgb(1.0, 0.85, 0.35);
+            let r = 2.4 * state.zoom.max(0.6);
+            for f in &app.flows {
+                let i = f.current.abs();
+                if i < 1e-9 {
+                    continue;
+                }
+                let speed = 0.6 * (1.0 + i / 1e-6).log10() as f32;
+                let (from, to) = if f.current > 0.0 {
+                    (f.from, f.to)
+                } else {
+                    (f.to, f.from)
+                };
+                let (dx, dy) = ((to.x - from.x) as f32, (to.y - from.y) as f32);
+                let len = dx.hypot(dy);
+                if len == 0.0 {
+                    continue;
+                }
+                let offset = (app.anim_time * speed).fract();
+                let mut d = offset;
+                while d < len {
+                    let p = Point::new(
+                        state.offset.x + (from.x as f32 + dx * d / len) * unit,
+                        state.offset.y + (from.y as f32 + dy * d / len) * unit,
+                    );
+                    frame.fill(&Path::circle(p, r), dot);
+                    d += 1.0;
+                }
+            }
+        }
+
         // Giunzioni: punti in cui si incontrano tre o più collegamenti.
         for (p, n) in app.connection_counts() {
             if n >= 3 {
