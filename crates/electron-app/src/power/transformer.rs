@@ -3,7 +3,7 @@
 
 use iced::mouse::Cursor;
 use iced::widget::canvas::{self as cv, Frame, Geometry, Path, Stroke, Text};
-use iced::widget::{canvas, checkbox, column, container, pick_list, row, space, text, Column};
+use iced::widget::{checkbox, column, container, pick_list, row, space, text, Column};
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme};
 
 use electron_core::units::format_si;
@@ -12,6 +12,7 @@ use electron_power::Complex;
 
 use super::phasor::{self, Arrow, PhasorDiagram, Quantity};
 use super::{card, field_row, kv, num, plain, title, within};
+use crate::export::Surface;
 use crate::rf::{number, positive, thin};
 use crate::{icons, plot, theme, widgets, Message};
 
@@ -426,24 +427,40 @@ impl TransformerState {
         .align_y(Alignment::Center);
         column![
             container(toolbar).padding([8, 12]),
-            container(canvas(circuit).width(Length::Fill).height(150)).padding(iced::Padding {
+            container(crate::export::chart(
+                circuit,
+                "trasformatore-circuito",
+                Length::Fill,
+                150
+            ))
+            .padding(iced::Padding {
                 top: 0.0,
                 right: 12.0,
                 bottom: 8.0,
                 left: 12.0
             }),
-            container(canvas(d).width(Length::Fill).height(Length::Fill))
-                .padding(iced::Padding {
-                    top: 0.0,
-                    right: 12.0,
-                    bottom: 8.0,
-                    left: 12.0
-                })
-                .height(Length::Fill),
+            container(crate::export::chart(
+                d,
+                "trasformatore-fasori",
+                Length::Fill,
+                Length::Fill
+            ))
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 12.0,
+                bottom: 8.0,
+                left: 12.0
+            })
+            .height(Length::Fill),
             widgets::hrule(),
-            container(canvas(chart).width(Length::Fill).height(190))
-                .padding([8, 12])
-                .style(theme::panel),
+            container(crate::export::chart(
+                chart,
+                "trasformatore-rendimento",
+                Length::Fill,
+                190
+            ))
+            .padding([8, 12])
+            .style(theme::panel),
         ]
         .into()
     }
@@ -540,19 +557,18 @@ struct Circuit {
     three_phase: bool,
 }
 
-impl cv::Program<Message> for Circuit {
-    type State = ();
-
-    fn draw(
+impl Circuit {
+    /// Disegna il grafico su una superficie qualsiasi: lo schermo o un'esportazione.
+    #[allow(clippy::too_many_lines)]
+    pub fn paint<S: Surface>(
         &self,
+        frame: &mut S,
         _state: &(),
-        renderer: &Renderer,
         th: &Theme,
         bounds: Rectangle,
         _cursor: Cursor,
-    ) -> Vec<Geometry> {
+    ) {
         let t = theme::tokens(th);
-        let mut frame = Frame::new(renderer, bounds.size());
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), t.canvas);
         let ink = t.ink;
         let stroke = Stroke::default()
@@ -560,8 +576,8 @@ impl cv::Program<Message> for Circuit {
             .with_width(1.6)
             .with_line_cap(cv::LineCap::Round)
             .with_line_join(cv::LineJoin::Round);
-        let line = |f: &mut Frame, a: Point, b: Point| f.stroke(&Path::line(a, b), stroke);
-        let lab = |f: &mut Frame, s: String, p: Point, c: Color| {
+        let line = |f: &mut S, a: Point, b: Point| f.stroke(&Path::line(a, b), stroke);
+        let lab = |f: &mut S, s: String, p: Point, c: Color| {
             f.fill_text(Text {
                 content: s,
                 position: p,
@@ -574,7 +590,7 @@ impl cv::Program<Message> for Circuit {
             });
         };
         // Resistenza orizzontale o verticale (rettangolo IEC) centrata in c.
-        let resistor = |f: &mut Frame, c: Point, vertical: bool| {
+        let resistor = |f: &mut S, c: Point, vertical: bool| {
             let (w, h) = if vertical { (12.0, 30.0) } else { (30.0, 12.0) };
             f.stroke(
                 &Path::rectangle(
@@ -585,7 +601,7 @@ impl cv::Program<Message> for Circuit {
             );
         };
         // Induttanza: quattro semicerchi.
-        let inductor = |f: &mut Frame, c: Point, vertical: bool| {
+        let inductor = |f: &mut S, c: Point, vertical: bool| {
             let r = 4.0;
             let path = Path::new(|p| {
                 for k in 0..4 {
@@ -621,61 +637,53 @@ impl cv::Program<Message> for Circuit {
         for (xx_, label) in [(xa, "V1"), (xb, "V2")] {
             frame.stroke(&Path::circle(Point::new(xx_, top), 3.5), stroke);
             frame.stroke(&Path::circle(Point::new(xx_, bot), 3.5), stroke);
-            lab(&mut frame, label.into(), Point::new(xx_, mid), t.text_2);
+            lab(frame, label.into(), Point::new(xx_, mid), t.text_2);
         }
         // Fili in alto e in basso fino al trasformatore ideale.
-        line(
-            &mut frame,
-            Point::new(xa + 3.5, top),
-            Point::new(xt - 14.0, top),
-        );
-        line(
-            &mut frame,
-            Point::new(xa + 3.5, bot),
-            Point::new(xt - 14.0, bot),
-        );
+        line(frame, Point::new(xa + 3.5, top), Point::new(xt - 14.0, top));
+        line(frame, Point::new(xa + 3.5, bot), Point::new(xt - 14.0, bot));
         // Ramo trasversale: R0 e X0 in parallelo.
         for (xc, is_r) in [(xs1, true), (xs2, false)] {
-            line(&mut frame, Point::new(xc, top), Point::new(xc, mid - 15.0));
-            line(&mut frame, Point::new(xc, mid + 15.0), Point::new(xc, bot));
+            line(frame, Point::new(xc, top), Point::new(xc, mid - 15.0));
+            line(frame, Point::new(xc, mid + 15.0), Point::new(xc, bot));
             if is_r {
-                resistor(&mut frame, Point::new(xc, mid), true);
+                resistor(frame, Point::new(xc, mid), true);
             } else {
                 line(
-                    &mut frame,
+                    frame,
                     Point::new(xc, mid - 15.0),
                     Point::new(xc, mid - 12.0),
                 );
                 line(
-                    &mut frame,
+                    frame,
                     Point::new(xc, mid + 12.0),
                     Point::new(xc, mid + 15.0),
                 );
-                inductor(&mut frame, Point::new(xc, mid), true);
+                inductor(frame, Point::new(xc, mid), true);
             }
         }
         // Trasformatore ideale: due avvolgimenti con il nucleo.
         line(
-            &mut frame,
+            frame,
             Point::new(xt - 14.0, top),
             Point::new(xt - 14.0, mid - 12.0),
         );
         line(
-            &mut frame,
+            frame,
             Point::new(xt - 14.0, mid + 12.0),
             Point::new(xt - 14.0, bot),
         );
         line(
-            &mut frame,
+            frame,
             Point::new(xt + 14.0, top),
             Point::new(xt + 14.0, mid - 12.0),
         );
         line(
-            &mut frame,
+            frame,
             Point::new(xt + 14.0, mid + 12.0),
             Point::new(xt + 14.0, bot),
         );
-        inductor(&mut frame, Point::new(xt - 14.0, mid), true);
+        inductor(frame, Point::new(xt - 14.0, mid), true);
         // L'avvolgimento secondario guarda a sinistra: semicerchi verso il nucleo.
         let r = 4.0;
         let sec = Path::new(|p| {
@@ -691,71 +699,63 @@ impl cv::Program<Message> for Circuit {
         frame.stroke(&sec, stroke);
         for dx in [-3.0, 3.0] {
             line(
-                &mut frame,
+                frame,
                 Point::new(xt + dx, mid - 16.0),
                 Point::new(xt + dx, mid + 16.0),
             );
         }
         // Serie Rcc e Xcc sul secondario.
         line(
-            &mut frame,
+            frame,
             Point::new(xt + 14.0, top),
             Point::new(xr - 15.0, top),
         );
-        resistor(&mut frame, Point::new(xr, top), false);
+        resistor(frame, Point::new(xr, top), false);
         line(
-            &mut frame,
+            frame,
             Point::new(xr + 15.0, top),
             Point::new(xx - 12.0, top),
         );
-        inductor(&mut frame, Point::new(xx, top), false);
-        line(
-            &mut frame,
-            Point::new(xx + 12.0, top),
-            Point::new(xb - 3.5, top),
-        );
-        line(
-            &mut frame,
-            Point::new(xt + 14.0, bot),
-            Point::new(xb - 3.5, bot),
-        );
+        inductor(frame, Point::new(xx, top), false);
+        line(frame, Point::new(xx + 12.0, top), Point::new(xb - 3.5, top));
+        line(frame, Point::new(xt + 14.0, bot), Point::new(xb - 3.5, bot));
 
         let accent = t.accent;
         match &self.eq {
             Some(eq) => {
                 lab(
-                    &mut frame,
+                    frame,
                     format!("R0 {}", format_si(eq.r0, "Ω")),
                     Point::new(xs1, bot + 14.0),
                     accent,
                 );
                 lab(
-                    &mut frame,
+                    frame,
                     format!("X0 {}", format_si(eq.x0, "Ω")),
                     Point::new(xs2 + 30.0, bot + 14.0),
                     accent,
                 );
                 lab(
-                    &mut frame,
+                    frame,
                     format!("k = {}", num(eq.k, 2)),
                     Point::new(xt, bot + 14.0),
                     accent,
                 );
                 lab(
-                    &mut frame,
+                    frame,
                     format!("Rcc {}", format_si(eq.rcc2, "Ω")),
                     Point::new(xr, top - 18.0),
                     accent,
                 );
                 lab(
-                    &mut frame,
+                    frame,
                     format!("Xcc {}", format_si(eq.xcc2, "Ω")),
                     Point::new(xx, top - 18.0),
                     accent,
                 );
             }
             None => lab(
-                &mut frame,
+                frame,
                 "Correggi i campi in rosso".into(),
                 Point::new(w / 2.0, bot + 14.0),
                 t.danger,
@@ -771,6 +771,24 @@ impl cv::Program<Message> for Circuit {
                 ..Text::default()
             });
         }
+    }
+}
+
+impl cv::Program<Message> for Circuit {
+    type State = ();
+
+    fn draw(
+        &self,
+        state: &(),
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        self.paint(&mut frame, state, theme, bounds, cursor);
         vec![frame.into_geometry()]
     }
 }
+
+crate::paintable!(Circuit, ());

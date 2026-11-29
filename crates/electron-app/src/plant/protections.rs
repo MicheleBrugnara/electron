@@ -1,7 +1,7 @@
 //! Protezioni: le fasce tempo-corrente di una protezione a valle e di una a monte, il
 //! tempo di intervento con una corrente scelta e la selettività.
 
-use iced::widget::{canvas, checkbox, column, container, row, space, text, Column};
+use iced::widget::{checkbox, column, container, row, space, text, Column};
 use iced::{Alignment, Element, Length};
 
 use electron_core::units::format_si;
@@ -176,14 +176,19 @@ impl ProtectionsState {
         .align_y(Alignment::Center);
         column![
             container(toolbar).padding([8, 12]),
-            container(canvas(chart).width(Length::Fill).height(Length::Fill))
-                .padding(iced::Padding {
-                    top: 0.0,
-                    right: 12.0,
-                    bottom: 12.0,
-                    left: 12.0
-                })
-                .height(Length::Fill),
+            container(crate::export::chart(
+                chart,
+                "curve-intervento",
+                Length::Fill,
+                Length::Fill
+            ))
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 12.0,
+                bottom: 12.0,
+                left: 12.0
+            })
+            .height(Length::Fill),
         ]
         .into()
     }

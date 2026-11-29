@@ -6,6 +6,7 @@ use iced::widget::canvas::{self, Action, Event, Frame, Geometry, LineDash, Path,
 use iced::widget::text::Alignment as A;
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
 
+use crate::export::Surface;
 use crate::{theme, Message};
 
 /// Come si disegna una serie.
@@ -32,6 +33,11 @@ impl Series {
             points,
             style: Style::Line,
         }
+    }
+
+    pub fn dashed(mut self) -> Series {
+        self.style = Style::Dashed;
+        self
     }
 
     pub fn stem(label: impl Into<String>, color: Color, points: Vec<(f64, f64)>) -> Series {
@@ -68,6 +74,8 @@ pub struct Chart {
     pub x_fmt: fn(f64) -> String,
     pub y_fmt: fn(f64) -> String,
     pub header: String,
+    /// Gli steli partono dal fondo del grafico invece che dallo zero (per i dB).
+    pub stem_from_bottom: bool,
 }
 
 impl Chart {
@@ -81,6 +89,7 @@ impl Chart {
             x_fmt: |v| super::num_short(v),
             y_fmt: |v| super::num_short(v),
             header: String::new(),
+            stem_from_bottom: false,
         }
     }
 
@@ -142,38 +151,17 @@ fn plot_rect(bounds: Rectangle) -> Rectangle {
     }
 }
 
-impl canvas::Program<Message> for Chart {
-    type State = ChartState;
-
-    fn update(
+impl Chart {
+    /// Disegna il grafico su una superficie qualsiasi: lo schermo o un'esportazione.
+    #[allow(clippy::too_many_lines)]
+    pub fn paint<S: Surface>(
         &self,
-        state: &mut ChartState,
-        event: &Event,
-        bounds: Rectangle,
-        cursor: Cursor,
-    ) -> Option<Action<Message>> {
-        match event {
-            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                state.hover = cursor.position_in(bounds);
-                Some(Action::request_redraw())
-            }
-            Event::Mouse(mouse::Event::CursorLeft) => {
-                state.hover = None;
-                Some(Action::request_redraw())
-            }
-            _ => None,
-        }
-    }
-
-    fn draw(
-        &self,
+        frame: &mut S,
         state: &ChartState,
-        renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
+    ) {
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::SCREEN_BG);
         let text_color = theme::SCREEN_TEXT;
         let muted = Color {
@@ -182,7 +170,7 @@ impl canvas::Program<Message> for Chart {
         };
         let grid = Color::from_rgba(0.6, 0.7, 0.8, 0.1);
         let grid_strong = Color::from_rgba(0.6, 0.7, 0.8, 0.28);
-        let label = |f: &mut Frame, s: String, p: Point, c: Color, ax: A| {
+        let label = |f: &mut S, s: String, p: Point, c: Color, ax: A| {
             f.fill_text(Text {
                 content: s,
                 position: p,
@@ -226,7 +214,7 @@ impl canvas::Program<Message> for Chart {
                 Stroke::default().with_color(grid).with_width(1.0),
             );
             label(
-                &mut frame,
+                frame,
                 (self.x_fmt)(v),
                 Point::new(x, plot.y + plot.height + 12.0),
                 muted,
@@ -249,7 +237,7 @@ impl canvas::Program<Message> for Chart {
                     .with_width(1.0),
             );
             label(
-                &mut frame,
+                frame,
                 (self.y_fmt)(if v.abs() < ys * 1e-6 { 0.0 } else { v }),
                 Point::new(plot.x - 6.0, y),
                 muted,
@@ -292,7 +280,11 @@ impl canvas::Program<Message> for Chart {
                     }
                 }
                 Style::Stem => {
-                    let base = clip_y(sy(0.0));
+                    let base = if self.stem_from_bottom {
+                        plot.y + plot.height
+                    } else {
+                        clip_y(sy(0.0))
+                    };
                     let r = if pts.len() > 120 { 1.2 } else { 2.6 };
                     for p in &pts {
                         frame.stroke(
@@ -322,7 +314,7 @@ impl canvas::Program<Message> for Chart {
                 },
             );
             label(
-                &mut frame,
+                frame,
                 m.label.clone(),
                 Point::new(x + 4.0, plot.y + 10.0 + 14.0 * k as f32),
                 m.color,
@@ -366,7 +358,7 @@ impl canvas::Program<Message> for Chart {
             .filter(|s| room && !s.label.is_empty())
         {
             label(
-                &mut frame,
+                frame,
                 s.label.clone(),
                 Point::new(x, 14.0),
                 s.color,
@@ -410,7 +402,7 @@ impl canvas::Program<Message> for Chart {
                 );
                 for (k, l) in lines.into_iter().enumerate() {
                     label(
-                        &mut frame,
+                        frame,
                         l,
                         Point::new(pos.x + 8.0, pos.y + 12.0 + 16.0 * k as f32),
                         text_color,
@@ -419,6 +411,42 @@ impl canvas::Program<Message> for Chart {
                 }
             }
         }
+    }
+}
+
+impl canvas::Program<Message> for Chart {
+    type State = ChartState;
+
+    fn update(
+        &self,
+        state: &mut ChartState,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Option<Action<Message>> {
+        match event {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                state.hover = cursor.position_in(bounds);
+                Some(Action::request_redraw())
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                state.hover = None;
+                Some(Action::request_redraw())
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        state: &ChartState,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        self.paint(&mut frame, state, theme, bounds, cursor);
         vec![frame.into_geometry()]
     }
 }
@@ -442,3 +470,5 @@ fn value_at(points: &[(f64, f64)], x: f64, nearest: bool) -> Option<f64> {
         _ => None,
     }
 }
+
+crate::paintable!(Chart, ChartState);

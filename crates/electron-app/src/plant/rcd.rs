@@ -1,7 +1,7 @@
 //! Differenziale nel sistema TT: corrente di guasto verso terra, tensione di contatto,
 //! verifica RA·IΔn ≤ 50 V e tempo di intervento, a confronto con un magnetotermico.
 
-use iced::widget::{canvas, checkbox, column, container, pick_list, row, space, text, Column};
+use iced::widget::{checkbox, column, container, pick_list, row, space, text, Column};
 use iced::{Alignment, Element, Length};
 
 use electron_core::units::format_si;
@@ -355,14 +355,19 @@ impl RcdState {
         .align_y(Alignment::Center);
         column![
             container(toolbar).padding([8, 12]),
-            container(canvas(chart).width(Length::Fill).height(Length::Fill))
-                .padding(iced::Padding {
-                    top: 0.0,
-                    right: 12.0,
-                    bottom: 12.0,
-                    left: 12.0
-                })
-                .height(Length::Fill),
+            container(crate::export::chart(
+                chart,
+                "differenziale",
+                Length::Fill,
+                Length::Fill
+            ))
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 12.0,
+                bottom: 12.0,
+                left: 12.0
+            })
+            .height(Length::Fill),
         ]
         .into()
     }

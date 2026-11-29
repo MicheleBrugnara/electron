@@ -4,7 +4,9 @@
 //! terminali stanno in (−2, 0) e (2, 0). La rotazione e la posizione vengono applicate da
 //! [`Placement`].
 
-use iced::widget::canvas::{path, Frame, Path, Stroke, Text};
+use iced::widget::canvas::{path, Path, Stroke, Text};
+
+use crate::export::Surface;
 use iced::{Color, Point, Radians};
 
 use electron_core::{Component, ComponentKind, Rotation};
@@ -73,7 +75,7 @@ impl Placement {
 }
 
 /// Disegna il simbolo di un componente.
-pub fn draw(frame: &mut Frame, c: &Component, p: &Placement, color: Color, width: f32) {
+pub fn draw<S: Surface>(frame: &mut S, c: &Component, p: &Placement, color: Color, width: f32) {
     let stroke = || Stroke::default().with_color(color).with_width(width);
     match &c.kind {
         ComponentKind::Ground => {
@@ -603,7 +605,7 @@ pub fn extent(kind: &ComponentKind) -> (f32, f32, f32, f32) {
 }
 
 /// Scritta grande al centro di un simbolo, come la funzione di una porta logica.
-fn big_text(frame: &mut Frame, p: &Placement, x: f32, y: f32, text: &str, color: Color) {
+fn big_text<S: Surface>(frame: &mut S, p: &Placement, x: f32, y: f32, text: &str, color: Color) {
     frame.fill_text(Text {
         content: text.to_string(),
         position: p.point(x, y),
@@ -617,7 +619,7 @@ fn big_text(frame: &mut Frame, p: &Placement, x: f32, y: f32, text: &str, color:
 }
 
 /// Piccola scritta dentro un simbolo (non ruota con il componente).
-fn pin_text(frame: &mut Frame, p: &Placement, x: f32, y: f32, text: &str, color: Color) {
+fn pin_text<S: Surface>(frame: &mut S, p: &Placement, x: f32, y: f32, text: &str, color: Color) {
     frame.fill_text(Text {
         content: text.to_string(),
         position: p.point(x, y),
@@ -631,8 +633,8 @@ fn pin_text(frame: &mut Frame, p: &Placement, x: f32, y: f32, text: &str, color:
 }
 
 /// Scrive un'etichetta (nome e valore) accanto al componente.
-pub fn label(
-    frame: &mut Frame,
+pub fn label<S: Surface>(
+    frame: &mut S,
     c: &Component,
     p: &Placement,
     lines: &[String],

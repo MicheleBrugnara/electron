@@ -91,7 +91,13 @@ Applicazione desktop in Rust per macOS e Windows.
   - **piano Z**: poli e zeri da trascinare, |H(z)| colorato sul piano, regione di
     convergenza, risposta in frequenza e all'impulso dal vivo, H(z) ed equazione alle
     differenze;
-  - schede di teoria sui filtri digitali e sulla trasformata Z.
+  - **FFT**: segnale composto da sinusoidi, onde quadre, chirp e rumore; otto
+    finestre con lobo laterale, scalloping, ENBW e guadagno coerente; zero-padding
+    con i bin veri in evidenza; righe trovate con interpolazione, leakage in bin,
+    pavimento di rumore e SNR;
+  - **spettrogramma**: STFT con lunghezza della finestra, sovrapposizione e gamma
+    dei colori, su chirp, FSK, sirena, accordo e un clic in mezzo a due toni;
+  - schede di teoria sui filtri digitali, sulla trasformata Z e sull'analisi spettrale.
 - **Componenti reali** dal catalogo, con i parametri dei datasheet:
   - diodi 1N4148, 1N4007, 1N5408, 1N5819, SS34, LED;
   - Zener BZX55C3V3, 1N4733A, 1N4742A;
@@ -133,7 +139,7 @@ Applicazione desktop in Rust per macOS e Windows.
 | `electron-sim` | Motore MNA: DC con Newton-Raphson, transitorio con trapezi ed Eulero; modelli di diodo e Zener, BJT (Ebers-Moll) e Darlington, MOSFET (livello 1), op-amp, regolatori, uscite digitali, driver di gate |
 | `electron-power` | Elettrotecnica e impianti: monofase, trifase, rifasamento, trasformatore, motori, protezioni, cavi |
 | `electron-install` | Schemi degli impianti: quadro, circuiti, verifiche, disegno unifilare a fogli |
-| `electron-dsp` | Segnali: finestre, FIR (finestre, Parks-McClellan), IIR (prototipi analogici e bilineare), biquad, codice C |
+| `electron-dsp` | Segnali: finestre, FIR (finestre, Parks-McClellan), IIR (prototipi analogici e bilineare), biquad, codice C, FFT (anche Bluestein), spettro, STFT, generatore di segnali |
 | `electron-learn` | Schede di teoria in Markdown |
 | `electron-app` | Interfaccia grafica con Iced (eseguibile `electron`) |
 

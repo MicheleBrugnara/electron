@@ -225,6 +225,11 @@ pub const SHEETS: &[Sheet] = &[
         body: include_str!("../schede/trasformata-z.md"),
     },
     Sheet {
+        id: "analisi-spettrale",
+        title: "Analisi spettrale: finestre, leakage, zero-padding e spettrogramma",
+        body: include_str!("../schede/analisi-spettrale.md"),
+    },
+    Sheet {
         id: "pcb",
         title: "Dalla simulazione al PCB",
         body: include_str!("../schede/pcb.md"),

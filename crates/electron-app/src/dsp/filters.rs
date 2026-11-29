@@ -1,9 +1,7 @@
 //! Il progettista di filtri: dalla specifica (bande, ondulazione, attenuazione) al filtro
 //! FIR o IIR, con la risposta, il piano z, la risposta all'impulso e il codice C.
 
-use iced::widget::{
-    button, canvas, checkbox, column, container, pick_list, row, space, text, Column,
-};
+use iced::widget::{button, checkbox, column, container, pick_list, row, space, text, Column};
 use iced::{Alignment, Color, Element, Length, Task};
 
 use electron_core::units::format_si;
@@ -620,9 +618,12 @@ impl FiltersState {
         };
         let body: Element<'_, Message> = match (self.design(), self.fs()) {
             (Some((spec, d)), Some(fs)) => {
-                let main = canvas(self.main_chart(spec, d, fs))
-                    .width(Length::Fill)
-                    .height(Length::Fill);
+                let main = crate::export::chart(
+                    self.main_chart(spec, d, fs),
+                    "filtro-risposta",
+                    Length::Fill,
+                    Length::Fill,
+                );
                 let z = d.filter.zpk();
                 let mut zp = ZPlane::new(z.zeros.clone(), z.poles.clone(), fs);
                 zp.header = format!("Piano z · {} zeri, {} poli", z.zeros.len(), z.poles.len());
@@ -649,13 +650,23 @@ impl FiltersState {
                 };
                 ic.x_fmt = |v| format!("{}", v.round());
                 column![
-                    container(pad(main.into())).height(Length::FillPortion(3)),
+                    container(pad(main)).height(Length::FillPortion(3)),
                     container(
                         row![
-                            container(canvas(zp).width(Length::Fill).height(Length::Fill))
-                                .width(Length::FillPortion(2)),
-                            container(canvas(ic).width(Length::Fill).height(Length::Fill))
-                                .width(Length::FillPortion(3)),
+                            container(crate::export::chart(
+                                zp,
+                                "filtro-piano-z",
+                                Length::Fill,
+                                Length::Fill
+                            ))
+                            .width(Length::FillPortion(2)),
+                            container(crate::export::chart(
+                                ic,
+                                "filtro-risposta-impulsiva",
+                                Length::Fill,
+                                Length::Fill
+                            ))
+                            .width(Length::FillPortion(3)),
                         ]
                         .spacing(12)
                     )

@@ -5,10 +5,7 @@ use std::f64::consts::PI;
 
 use iced::mouse::Cursor;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke, Text};
-use iced::widget::{
-    button, canvas as canvas_widget, column, container, pick_list, row, space, text, text_input,
-    Column,
-};
+use iced::widget::{button, column, container, pick_list, row, space, text, text_input, Column};
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Task, Theme};
 
 use electron_core::units::format_si;
@@ -17,6 +14,7 @@ use electron_rf::{smith, touchstone, Complex};
 
 use super::smith_chart::complex_si;
 use super::{field, number, positive, thin};
+use crate::export::Surface;
 use crate::{icons, plot, theme, widgets, Message};
 
 const E_COLOR: Color = Color::from_rgb(0.984, 0.573, 0.235);
@@ -605,11 +603,12 @@ impl AntennaState {
         }
         column![
             container(toolbar).padding([8, 12]),
-            container(
-                canvas_widget(pattern)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-            )
+            container(crate::export::chart(
+                pattern,
+                "diagramma-di-radiazione",
+                Length::Fill,
+                Length::Fill
+            ))
             .padding(iced::Padding {
                 top: 0.0,
                 right: 12.0,
@@ -618,9 +617,14 @@ impl AntennaState {
             })
             .height(Length::Fill),
             widgets::hrule(),
-            container(canvas_widget(chart).width(Length::Fill).height(190))
-                .padding([8, 12])
-                .style(theme::panel),
+            container(crate::export::chart(
+                chart,
+                "antenna-adattamento",
+                Length::Fill,
+                190
+            ))
+            .padding([8, 12])
+            .style(theme::panel),
         ]
         .into()
     }
@@ -966,19 +970,18 @@ struct Pattern {
     hint: &'static str,
 }
 
-impl canvas::Program<Message> for Pattern {
-    type State = ();
-
-    fn draw(
+impl Pattern {
+    /// Disegna il grafico su una superficie qualsiasi: lo schermo o un'esportazione.
+    #[allow(clippy::too_many_lines)]
+    pub fn paint<S: Surface>(
         &self,
+        frame: &mut S,
         _state: &(),
-        renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: Cursor,
-    ) -> Vec<Geometry> {
+    ) {
         use iced::widget::text::Alignment as A;
-        let mut frame = Frame::new(renderer, bounds.size());
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::SCREEN_BG);
         let text_color = theme::SCREEN_TEXT;
         let muted = Color {
@@ -988,7 +991,7 @@ impl canvas::Program<Message> for Pattern {
         let grid = Color::from_rgba(0.6, 0.7, 0.8, 0.2);
         let c = Point::new(bounds.width / 2.0, bounds.height / 2.0 + 6.0);
         let r = (bounds.width.min(bounds.height) / 2.0 - 34.0).max(40.0);
-        let label = |frame: &mut Frame, s: String, p: Point, col: Color, ax| {
+        let label = |frame: &mut S, s: String, p: Point, col: Color, ax| {
             frame.fill_text(Text {
                 content: s,
                 position: p,
@@ -1016,7 +1019,7 @@ impl canvas::Program<Message> for Pattern {
                 Stroke::default().with_color(grid).with_width(1.0),
             );
             label(
-                &mut frame,
+                frame,
                 format!("{} dB", -10 * k),
                 Point::new(c.x + 0.5 * rr + 4.0, c.y + 0.866 * rr - 2.0),
                 muted,
@@ -1033,7 +1036,7 @@ impl canvas::Program<Message> for Pattern {
             let deg = k * 30;
             let shown = if deg > 180 { deg - 360 } else { deg };
             label(
-                &mut frame,
+                frame,
                 format!("{shown}°"),
                 Point::new(c.x + (r + 16.0) * a.sin(), c.y - (r + 14.0) * a.cos()),
                 muted,
@@ -1049,7 +1052,7 @@ impl canvas::Program<Message> for Pattern {
                 font: theme::MONO,
                 ..Text::default()
             });
-            return vec![frame.into_geometry()];
+            return;
         }
         for curve in &self.curves {
             let path = Path::new(|b| {
@@ -1088,7 +1091,7 @@ impl canvas::Program<Message> for Pattern {
             frame.stroke(&Path::line(tail, c), stroke);
             frame.fill(&Path::circle(tip, 4.0), theme::CHANNELS[0]);
             label(
-                &mut frame,
+                frame,
                 "segnale".into(),
                 Point::new(tip.x + 8.0, tip.y),
                 theme::CHANNELS[0],
@@ -1103,7 +1106,7 @@ impl canvas::Program<Message> for Pattern {
                 Stroke::default().with_color(curve.color).with_width(2.4),
             );
             label(
-                &mut frame,
+                frame,
                 curve.label.into(),
                 Point::new(x - 18.0, y),
                 muted,
@@ -1121,6 +1124,22 @@ impl canvas::Program<Message> for Pattern {
             font: theme::MONO,
             ..Text::default()
         });
+    }
+}
+
+impl canvas::Program<Message> for Pattern {
+    type State = ();
+
+    fn draw(
+        &self,
+        state: &(),
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        self.paint(&mut frame, state, theme, bounds, cursor);
         vec![frame.into_geometry()]
     }
 }
@@ -1140,3 +1159,5 @@ mod tests {
         assert!(z.re > 55.0 && z.re < 73.0, "{z}");
     }
 }
+
+crate::paintable!(Pattern, ());

@@ -9,6 +9,7 @@ use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
 use electron_core::units::format_si;
 use electron_dsp::{Complex, Zpk};
 
+use crate::export::Surface;
 use crate::{theme, Message};
 
 pub const ZERO_COLOR: Color = Color::from_rgb(0.22, 0.74, 0.97);
@@ -112,7 +113,7 @@ impl Geo {
 }
 
 /// Colore della mappa: dal blu notte (attenua) al giallo (amplifica).
-fn heat_color(t: f32) -> Color {
+pub(crate) fn heat_color(t: f32) -> Color {
     const STOPS: [(f32, f32, f32); 5] = [
         (0.05, 0.07, 0.16),
         (0.13, 0.20, 0.45),
@@ -131,83 +132,17 @@ fn heat_color(t: f32) -> Color {
     )
 }
 
-impl canvas::Program<Message> for ZPlane {
-    type State = ZState;
-
-    fn update(
+impl ZPlane {
+    /// Disegna il grafico su una superficie qualsiasi: lo schermo o un'esportazione.
+    #[allow(clippy::too_many_lines)]
+    pub fn paint<S: Surface>(
         &self,
-        state: &mut ZState,
-        event: &Event,
-        bounds: Rectangle,
-        cursor: Cursor,
-    ) -> Option<Action<Message>> {
-        let geo = Geo::new(bounds, self.extent());
-        let near = |p: Point| {
-            self.handles
-                .iter()
-                .map(|h| (h, geo.to_screen(h.z).distance(p)))
-                .filter(|(_, d)| *d < 10.0)
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(h, _)| *h)
-        };
-        match event {
-            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                state.hover = cursor.position_in(bounds);
-                if let (Some(h), Some(p), Some(on)) = (state.drag, state.hover, self.on_event) {
-                    let mut z = geo.to_z(p);
-                    if h.mirror {
-                        z = z.conj();
-                    }
-                    // Piccola calamita verso l'asse reale e la circonferenza.
-                    if z.im.abs() < 0.02 {
-                        z.im = 0.0;
-                    }
-                    if (z.abs() - 1.0).abs() < 0.015 && z.abs() > 0.0 {
-                        z = z.scale(1.0 / z.abs());
-                    }
-                    return Some(
-                        Action::publish(on(ZEvent::Move(h.pole, h.index, z.re, z.im)))
-                            .and_capture(),
-                    );
-                }
-                Some(Action::request_redraw())
-            }
-            Event::Mouse(mouse::Event::CursorLeft) => {
-                state.hover = None;
-                Some(Action::request_redraw())
-            }
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let on = self.on_event?;
-                let p = cursor.position_in(bounds)?;
-                match near(p) {
-                    Some(h) => {
-                        state.drag = Some(h);
-                        Some(Action::publish(on(ZEvent::Select(h.pole, h.index))).and_capture())
-                    }
-                    None => Some(Action::publish(on(ZEvent::Deselect))),
-                }
-            }
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
-                let on = self.on_event?;
-                let h = near(cursor.position_in(bounds)?)?;
-                Some(Action::publish(on(ZEvent::Remove(h.pole, h.index))).and_capture())
-            }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                state.drag.take().map(|_| Action::request_redraw())
-            }
-            _ => None,
-        }
-    }
-
-    fn draw(
-        &self,
+        frame: &mut S,
         state: &ZState,
-        renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
+    ) {
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::SCREEN_BG);
         let text_color = theme::SCREEN_TEXT;
         let muted = Color {
@@ -216,7 +151,7 @@ impl canvas::Program<Message> for ZPlane {
         };
         let grid = Color::from_rgba(0.6, 0.7, 0.8, 0.12);
         let grid_strong = Color::from_rgba(0.6, 0.7, 0.8, 0.4);
-        let label = |f: &mut Frame, s: String, p: Point, c: Color, ax: A| {
+        let label = |f: &mut S, s: String, p: Point, c: Color, ax: A| {
             f.fill_text(Text {
                 content: s,
                 position: p,
@@ -320,21 +255,21 @@ impl canvas::Program<Message> for ZPlane {
         // Le frequenze sulla circonferenza: 0, fs/4, fs/2.
         let r1 = geo.scale + 10.0;
         label(
-            &mut frame,
+            frame,
             "0".into(),
             Point::new(geo.c.x + r1, geo.c.y - 8.0),
             muted,
             A::Left,
         );
         label(
-            &mut frame,
+            frame,
             format_si(self.fs / 4.0, "Hz"),
             Point::new(geo.c.x + 4.0, geo.c.y - r1),
             muted,
             A::Left,
         );
         label(
-            &mut frame,
+            frame,
             format_si(self.fs / 2.0, "Hz"),
             Point::new(geo.c.x - r1, geo.c.y - 8.0),
             muted,
@@ -382,7 +317,7 @@ impl canvas::Program<Message> for ZPlane {
             }
             if m > 1 {
                 label(
-                    &mut frame,
+                    frame,
                     format!("{m}"),
                     Point::new(p.x + 8.0, p.y - 9.0),
                     ZERO_COLOR,
@@ -412,7 +347,7 @@ impl canvas::Program<Message> for ZPlane {
             }
             if m > 1 {
                 label(
-                    &mut frame,
+                    frame,
                     format!("{m}"),
                     Point::new(p.x + 8.0, p.y - 9.0),
                     POLE_COLOR,
@@ -474,7 +409,7 @@ impl canvas::Program<Message> for ZPlane {
                 );
                 for (k, l) in lines.into_iter().enumerate() {
                     label(
-                        &mut frame,
+                        frame,
                         l,
                         Point::new(pos.x + 8.0, pos.y + 12.0 + 16.0 * k as f32),
                         text_color,
@@ -483,6 +418,89 @@ impl canvas::Program<Message> for ZPlane {
                 }
             }
         }
+    }
+}
+
+impl canvas::Program<Message> for ZPlane {
+    type State = ZState;
+
+    fn update(
+        &self,
+        state: &mut ZState,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Option<Action<Message>> {
+        let geo = Geo::new(bounds, self.extent());
+        let near = |p: Point| {
+            self.handles
+                .iter()
+                .map(|h| (h, geo.to_screen(h.z).distance(p)))
+                .filter(|(_, d)| *d < 10.0)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(h, _)| *h)
+        };
+        match event {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                state.hover = cursor.position_in(bounds);
+                if let (Some(h), Some(p), Some(on)) = (state.drag, state.hover, self.on_event) {
+                    let mut z = geo.to_z(p);
+                    if h.mirror {
+                        z = z.conj();
+                    }
+                    // Piccola calamita verso l'asse reale e la circonferenza.
+                    if z.im.abs() < 0.02 {
+                        z.im = 0.0;
+                    }
+                    if (z.abs() - 1.0).abs() < 0.015 && z.abs() > 0.0 {
+                        z = z.scale(1.0 / z.abs());
+                    }
+                    return Some(
+                        Action::publish(on(ZEvent::Move(h.pole, h.index, z.re, z.im)))
+                            .and_capture(),
+                    );
+                }
+                Some(Action::request_redraw())
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                state.hover = None;
+                Some(Action::request_redraw())
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let on = self.on_event?;
+                let p = cursor.position_in(bounds)?;
+                match near(p) {
+                    Some(h) => {
+                        state.drag = Some(h);
+                        Some(Action::publish(on(ZEvent::Select(h.pole, h.index))).and_capture())
+                    }
+                    None => Some(Action::publish(on(ZEvent::Deselect))),
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                let on = self.on_event?;
+                let h = near(cursor.position_in(bounds)?)?;
+                Some(Action::publish(on(ZEvent::Remove(h.pole, h.index))).and_capture())
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                state.drag.take().map(|_| Action::request_redraw())
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        state: &ZState,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        self.paint(&mut frame, state, theme, bounds, cursor);
         vec![frame.into_geometry()]
     }
 }
+
+crate::paintable!(ZPlane, ZState);

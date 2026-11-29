@@ -52,7 +52,7 @@ pub enum Glyph {
     Motor,
     /// Un interruttore modulare con la leva: le protezioni degli impianti.
     Breaker,
-    /// Un foglio con l'angolo piegato e le righe: gli schemi.
+    /// Un foglio con il cartiglio in basso a destra: il PDF dello schema.
     Sheet,
     /// Un segnale campionato (steli sotto una sinusoide): l'area segnali.
     Wave,
@@ -71,6 +71,8 @@ pub enum Tone {
     OnAccent,
     Danger,
     Muted,
+    /// Sugli schermi scuri degli strumenti.
+    Screen,
 }
 
 struct Icon {
@@ -109,6 +111,7 @@ impl<M> canvas::Program<M> for Icon {
             Tone::OnAccent => t.on_accent,
             Tone::Danger => t.danger,
             Tone::Muted => t.text_3,
+            Tone::Screen => theme::SCREEN_TEXT,
         };
         let mut frame = Frame::new(renderer, bounds.size());
         let k = bounds.width.min(bounds.height) / 24.0;
@@ -152,6 +155,23 @@ pub fn draw(frame: &mut Frame, g: Glyph, k: f32, color: Color, width: f32) {
     };
     let s = |path: Path, f: &mut Frame| f.stroke(&path, stroke);
     match g {
+        Glyph::Sheet => {
+            s(
+                poly(&[(3.0, 5.0), (21.0, 5.0), (21.0, 19.0), (3.0, 19.0)], true),
+                frame,
+            );
+            s(
+                poly(&[(12.0, 19.0), (12.0, 15.0), (21.0, 15.0)], false),
+                frame,
+            );
+            s(
+                poly(
+                    &[(6.0, 9.0), (10.0, 9.0), (10.0, 12.0), (15.0, 12.0)],
+                    false,
+                ),
+                frame,
+            );
+        }
         Glyph::New => {
             s(
                 poly(
@@ -535,24 +555,6 @@ pub fn draw(frame: &mut Frame, g: Glyph, k: f32, color: Color, width: f32) {
             s(poly(&[(12.0, 1.5), (12.0, 4.0)], false), frame);
             s(poly(&[(12.0, 20.0), (12.0, 22.5)], false), frame);
             s(poly(&[(10.0, 16.5), (14.0, 16.5)], false), frame);
-        }
-        Glyph::Sheet => {
-            s(
-                poly(
-                    &[
-                        (6.0, 3.0),
-                        (14.5, 3.0),
-                        (19.0, 7.5),
-                        (19.0, 21.0),
-                        (6.0, 21.0),
-                    ],
-                    true,
-                ),
-                frame,
-            );
-            s(poly(&[(14.5, 3.0), (14.5, 7.5), (19.0, 7.5)], false), frame);
-            s(poly(&[(9.0, 12.0), (16.0, 12.0)], false), frame);
-            s(poly(&[(9.0, 15.5), (16.0, 15.5)], false), frame);
         }
         Glyph::Wave => {
             let wave: Vec<(f32, f32)> = (0..=24)
