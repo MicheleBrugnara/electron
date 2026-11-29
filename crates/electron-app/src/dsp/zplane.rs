@@ -112,7 +112,7 @@ impl Geo {
 }
 
 /// Colore della mappa: dal blu notte (attenua) al giallo (amplifica).
-fn heat_color(t: f32) -> Color {
+pub(crate) fn heat_color(t: f32) -> Color {
     const STOPS: [(f32, f32, f32); 5] = [
         (0.05, 0.07, 0.16),
         (0.13, 0.20, 0.45),
