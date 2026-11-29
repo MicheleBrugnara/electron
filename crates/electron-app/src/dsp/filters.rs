@@ -650,7 +650,7 @@ impl FiltersState {
                 };
                 ic.x_fmt = |v| format!("{}", v.round());
                 column![
-                    container(pad(main.into())).height(Length::FillPortion(3)),
+                    container(pad(main)).height(Length::FillPortion(3)),
                     container(
                         row![
                             container(crate::export::chart(
