@@ -210,6 +210,16 @@ pub const SHEETS: &[Sheet] = &[
         body: include_str!("../schede/antenne.md"),
     },
     Sheet {
+        id: "filtri-digitali",
+        title: "Filtri digitali: FIR e IIR",
+        body: include_str!("../schede/filtri-digitali.md"),
+    },
+    Sheet {
+        id: "trasformata-z",
+        title: "La trasformata Z e il piano dei poli e degli zeri",
+        body: include_str!("../schede/trasformata-z.md"),
+    },
+    Sheet {
         id: "pcb",
         title: "Dalla simulazione al PCB",
         body: include_str!("../schede/pcb.md"),

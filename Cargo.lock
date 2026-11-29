@@ -728,6 +728,7 @@ version = "0.1.0"
 dependencies = [
  "electron-core",
  "electron-doc",
+ "electron-dsp",
  "electron-learn",
  "electron-power",
  "electron-rf",
@@ -755,6 +756,13 @@ dependencies = [
  "subsetter",
  "tiny-skia",
  "ttf-parser",
+]
+
+[[package]]
+name = "electron-dsp"
+version = "0.1.0"
+dependencies = [
+ "electron-rf",
 ]
 
 [[package]]
