@@ -9,11 +9,15 @@
 //! - [`network`]: una catena di elementi (in serie, in parallelo, tratti di linea) davanti
 //!   a un carico, con il percorso che ciascuno disegna sulla carta di Smith;
 //! - [`matching`]: le reti di adattamento a L calcolate in modo esatto, con i valori reali
-//!   più vicini delle serie di componenti in commercio.
+//!   più vicini delle serie di componenti in commercio;
+//! - [`twoport`]: parametri S e di rumore di un transistor: stabilità, guadagni, cerchi;
+//! - [`touchstone`]: lettura dei file .s1p e .s2p dei costruttori.
 
 mod complex;
 pub mod matching;
 pub mod network;
 pub mod smith;
+pub mod touchstone;
+pub mod twoport;
 
 pub use complex::Complex;

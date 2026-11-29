@@ -7,9 +7,9 @@ use iced::widget::canvas::{self, Action, Event, Frame, Geometry, Path, Stroke, T
 use iced::{Color, Point, Rectangle, Renderer, Theme};
 
 use electron_core::units::format_si;
+use electron_rf::twoport::StabilityCircle;
 use electron_rf::{network::Kind, smith, Complex};
 
-use super::Msg;
 use crate::theme;
 use crate::Message;
 
@@ -20,6 +20,16 @@ pub const LINE_COLOR: Color = Color::from_rgb(0.204, 0.827, 0.6);
 pub const LOAD_COLOR: Color = Color::from_rgb(0.984, 0.573, 0.235);
 pub const INPUT_COLOR: Color = Color::from_rgb(0.29, 0.871, 0.502);
 pub const BAND_COLOR: Color = theme::CHANNELS[1];
+
+/// La legenda della carta dell'adattamento.
+pub const MATCH_LEGEND: [(Color, &str, bool); 6] = [
+    (LOAD_COLOR, "carico", true),
+    (INPUT_COLOR, "ingresso", true),
+    (SERIES_COLOR, "elemento in serie", false),
+    (SHUNT_COLOR, "elemento in parallelo", false),
+    (LINE_COLOR, "linea", false),
+    (BAND_COLOR, "banda", false),
+];
 
 /// Il colore del percorso di un elemento.
 pub fn kind_color(k: Kind) -> Color {
@@ -42,6 +52,55 @@ pub struct SmithChart {
     pub band: Vec<Complex>,
     /// Mostra anche la griglia delle ammettenze.
     pub admittance: bool,
+    /// Cerchi da disegnare (guadagno, rumore, stabilità), tagliati al bordo della carta.
+    pub circles: Vec<OverlayCircle>,
+    /// Punti con un'etichetta.
+    pub markers: Vec<Marker>,
+    /// Zona instabile da puntinare in rosso.
+    pub unstable: Option<StabilityCircle>,
+    /// Voci della legenda: colore, testo, punto (vero) o linea.
+    pub legend: Vec<(Color, &'static str, bool)>,
+    /// Il messaggio per un clic dentro la carta (parte reale e immaginaria di Γ).
+    pub on_click: fn(f64, f64) -> Message,
+    /// Disegna il cerchio a VSWR costante dell'ingresso.
+    pub vswr_circle: bool,
+    /// Il suggerimento quando il mouse è fuori dalla carta.
+    pub hint: &'static str,
+}
+
+/// Un cerchio sovrapposto alla carta.
+pub struct OverlayCircle {
+    pub center: Complex,
+    pub radius: f64,
+    pub color: Color,
+    pub dashed: bool,
+    pub label: String,
+}
+
+/// Un punto con etichetta.
+pub struct Marker {
+    pub at: Complex,
+    pub color: Color,
+    pub label: String,
+}
+
+impl SmithChart {
+    pub fn new(z0: f64, on_click: fn(f64, f64) -> Message) -> Self {
+        SmithChart {
+            z0,
+            load: None,
+            paths: Vec::new(),
+            band: Vec::new(),
+            admittance: false,
+            circles: Vec::new(),
+            markers: Vec::new(),
+            unstable: None,
+            legend: Vec::new(),
+            on_click,
+            vswr_circle: false,
+            hint: "Passa sopra la carta per leggere i valori.",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -125,7 +184,7 @@ impl canvas::Program<Message> for SmithChart {
                 let p = cursor.position_in(bounds)?;
                 let g = Geo::new(bounds).gamma(p);
                 (g.abs() < 0.995)
-                    .then(|| Action::publish(Message::Rf(Msg::PickLoad(g.re, g.im))).and_capture())
+                    .then(|| Action::publish((self.on_click)(g.re, g.im)).and_capture())
             }
             _ => None,
         }
@@ -284,12 +343,91 @@ impl canvas::Program<Message> for SmithChart {
             Stroke::default().with_color(grid_strong).with_width(1.0),
         );
 
+        // Zona instabile: una puntinatura rossa.
+        if let Some(st) = self.unstable {
+            let dot = Color::from_rgba(0.97, 0.44, 0.44, 0.55);
+            let n = 48;
+            for i in 0..=n {
+                for j in 0..=n {
+                    let g = Complex::new(
+                        -1.0 + 2.0 * i as f64 / n as f64,
+                        -1.0 + 2.0 * j as f64 / n as f64,
+                    );
+                    if g.abs() < 0.99 && !st.is_stable(g) {
+                        frame.fill(&Path::circle(geo.pt(g), 1.3), dot);
+                    }
+                }
+            }
+        }
+
+        // Cerchi sovrapposti, solo la parte dentro la carta.
+        for c in &self.circles {
+            let mut stroke = Stroke::default().with_color(c.color).with_width(1.6);
+            if c.dashed {
+                stroke.line_dash = canvas::LineDash {
+                    segments: &[6.0, 4.0],
+                    offset: 0,
+                };
+            }
+            let n = 240;
+            let pts: Vec<Complex> = (0..=n)
+                .map(|i| {
+                    c.center + Complex::polar(c.radius, i as f64 / n as f64 * std::f64::consts::TAU)
+                })
+                .collect();
+            let path = Path::new(|b| {
+                let mut pen = false;
+                for g in &pts {
+                    if g.abs() <= 1.0 {
+                        if pen {
+                            b.line_to(geo.pt(*g));
+                        } else {
+                            b.move_to(geo.pt(*g));
+                            pen = true;
+                        }
+                    } else {
+                        pen = false;
+                    }
+                }
+            });
+            frame.stroke(&path, stroke);
+            // Etichetta nel punto del cerchio più vicino al centro della carta, se è
+            // dentro.
+            if !c.label.is_empty() {
+                let toward = if c.center.abs() > 1e-9 {
+                    c.center * (1.0 / c.center.abs())
+                } else {
+                    Complex::new(0.0, 1.0)
+                };
+                let near = c.center - toward * c.radius;
+                let at = if near.abs() < 0.97 {
+                    Some(near)
+                } else {
+                    pts.iter()
+                        .copied()
+                        .filter(|g| g.abs() < 0.9)
+                        .min_by(|a, b| a.abs().total_cmp(&b.abs()))
+                };
+                if let Some(g) = at {
+                    let p = geo.pt(g);
+                    label(
+                        &mut frame,
+                        c.label.clone(),
+                        Point::new(p.x + 4.0, p.y - 8.0),
+                        c.color,
+                        A::Left,
+                    );
+                }
+            }
+        }
+
         // Cerchio a VSWR costante dell'ingresso.
         let input = self
             .paths
             .last()
             .and_then(|(_, p)| p.last().copied())
-            .or(self.load);
+            .or(self.load)
+            .filter(|_| self.vswr_circle);
         if let Some(g) = input {
             let rad = g.abs() as f32 * geo.r;
             if rad > 4.0 {
@@ -395,17 +533,27 @@ impl canvas::Program<Message> for SmithChart {
             );
         }
 
+        for m in &self.markers {
+            let p = geo.pt(m.at);
+            frame.fill(&Path::circle(p, 5.5), m.color);
+            frame.stroke(
+                &Path::circle(p, 5.5),
+                Stroke::default()
+                    .with_color(theme::SCREEN_BG)
+                    .with_width(1.5),
+            );
+            label(
+                &mut frame,
+                m.label.clone(),
+                Point::new(p.x + 9.0, p.y),
+                text_color,
+                A::Left,
+            );
+        }
+
         // Legenda.
         let mut y = 14.0;
-        let legend: [(Color, &str, bool); 6] = [
-            (LOAD_COLOR, "carico", true),
-            (INPUT_COLOR, "ingresso", true),
-            (SERIES_COLOR, "elemento in serie", false),
-            (SHUNT_COLOR, "elemento in parallelo", false),
-            (LINE_COLOR, "linea", false),
-            (BAND_COLOR, "banda", false),
-        ];
-        for (c, s, dot) in legend {
+        for &(c, s, dot) in &self.legend {
             let x = bounds.width - 14.0;
             if dot {
                 frame.fill(&Path::circle(Point::new(x - 4.0, y), 4.0), c);
@@ -490,9 +638,7 @@ impl canvas::Program<Message> for SmithChart {
             }
             None => {
                 frame.fill_text(Text {
-                    content: "Passa sopra la carta per leggere i valori.\n\
-                              Clic per mettere lì il carico."
-                        .into(),
+                    content: self.hint.into(),
                     position: Point::new(12.0, 12.0),
                     color: muted,
                     size: 12.0.into(),

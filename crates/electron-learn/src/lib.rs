@@ -170,6 +170,11 @@ pub const SHEETS: &[Sheet] = &[
         body: include_str!("../schede/smith.md"),
     },
     Sheet {
+        id: "lna",
+        title: "Amplificatore a basso rumore (LNA)",
+        body: include_str!("../schede/lna.md"),
+    },
+    Sheet {
         id: "pcb",
         title: "Dalla simulazione al PCB",
         body: include_str!("../schede/pcb.md"),
