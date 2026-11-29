@@ -17,6 +17,7 @@ mod complex;
 pub mod matching;
 pub mod network;
 pub mod smith;
+pub mod spectrum;
 pub mod touchstone;
 pub mod twoport;
 

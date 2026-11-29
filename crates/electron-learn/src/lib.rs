@@ -175,6 +175,11 @@ pub const SHEETS: &[Sheet] = &[
         body: include_str!("../schede/lna.md"),
     },
     Sheet {
+        id: "spettro-rf",
+        title: "Analisi spettrale a radiofrequenza",
+        body: include_str!("../schede/spettro-rf.md"),
+    },
+    Sheet {
         id: "pcb",
         title: "Dalla simulazione al PCB",
         body: include_str!("../schede/pcb.md"),
