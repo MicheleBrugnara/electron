@@ -34,6 +34,11 @@ impl Series {
         }
     }
 
+    pub fn dashed(mut self) -> Series {
+        self.style = Style::Dashed;
+        self
+    }
+
     pub fn stem(label: impl Into<String>, color: Color, points: Vec<(f64, f64)>) -> Series {
         Series {
             label: label.into(),
@@ -68,6 +73,8 @@ pub struct Chart {
     pub x_fmt: fn(f64) -> String,
     pub y_fmt: fn(f64) -> String,
     pub header: String,
+    /// Gli steli partono dal fondo del grafico invece che dallo zero (per i dB).
+    pub stem_from_bottom: bool,
 }
 
 impl Chart {
@@ -81,6 +88,7 @@ impl Chart {
             x_fmt: |v| super::num_short(v),
             y_fmt: |v| super::num_short(v),
             header: String::new(),
+            stem_from_bottom: false,
         }
     }
 
@@ -292,7 +300,11 @@ impl canvas::Program<Message> for Chart {
                     }
                 }
                 Style::Stem => {
-                    let base = clip_y(sy(0.0));
+                    let base = if self.stem_from_bottom {
+                        plot.y + plot.height
+                    } else {
+                        clip_y(sy(0.0))
+                    };
                     let r = if pts.len() > 120 { 1.2 } else { 2.6 };
                     for p in &pts {
                         frame.stroke(
