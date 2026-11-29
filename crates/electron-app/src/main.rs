@@ -1,6 +1,7 @@
 //! ElectrON: simulatore di circuiti per imparare e progettare.
 
 mod analysis;
+mod dsp;
 mod editor;
 mod examples;
 mod flow;
@@ -92,6 +93,7 @@ pub enum Workspace {
     Rf,
     Power,
     Plant,
+    Dsp,
 }
 
 /// Le finestre sovrapposte dell'aiuto.
@@ -344,6 +346,7 @@ pub enum Message {
     Rf(rf::Msg),
     Power(power::Msg),
     Plant(plant::Msg),
+    Dsp(dsp::Msg),
 }
 
 pub struct App {
@@ -412,6 +415,7 @@ pub struct App {
     rf: rf::RfState,
     power: power::PowerState,
     plant: plant::PlantState,
+    dsp: dsp::DspState,
 }
 
 /// I fili com'erano all'inizio di un trascinamento e, per quelli collegati al componente,
@@ -524,6 +528,7 @@ impl App {
             rf: rf::RfState::default(),
             power: power::PowerState::default(),
             plant: plant::PlantState::default(),
+            dsp: dsp::DspState::default(),
         };
         // ELECTRON_TEMA=chiaro|scuro sceglie il tema senza toccare le preferenze.
         match std::env::var("ELECTRON_TEMA").as_deref() {
@@ -668,6 +673,19 @@ impl App {
             }
             if let Some(e) = n("ELECTRON_IMPIANTI_ESEMPIO") {
                 app.plant.update(plant::example(e));
+            }
+        }
+        // ELECTRON_AREA=segnali apre l'area segnali; ELECTRON_SEGNALI=n sceglie lo strumento
+        // (0 filtri, 1 piano Z), ELECTRON_SEGNALI_ESEMPIO=n l'esempio.
+        if area == "segnali" {
+            app.workspace = Workspace::Dsp;
+            app.overlay = None;
+            let n = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok());
+            if let Some(t) = n("ELECTRON_SEGNALI") {
+                let _ = app.dsp.update(dsp::tool(t));
+            }
+            if let Some(e) = n("ELECTRON_SEGNALI_ESEMPIO") {
+                let _ = app.dsp.update(dsp::example(e));
             }
         }
         if area == "monofase" || area == "trifase" {
@@ -1412,6 +1430,7 @@ impl App {
                     Workspace::Rf => &["smith", "lna", "spettro-rf", "antenne"],
                     Workspace::Power => &["fasori", "trifase", "trasformatore", "motori"],
                     Workspace::Plant => &["impianti"],
+                    Workspace::Dsp => dsp::SHEETS,
                 };
                 if w != Workspace::Schema
                     && self.panel == Panel::Theory
@@ -1423,6 +1442,7 @@ impl App {
             Message::Rf(m) => return self.rf.update(m),
             Message::Power(m) => self.power.update(m),
             Message::Plant(m) => self.plant.update(m),
+            Message::Dsp(m) => return self.dsp.update(m),
             Message::SelectTool(tool) => {
                 self.tool = tool;
                 self.wire_start = None;
@@ -1940,7 +1960,13 @@ impl App {
     /// Le aree di progetto (RF ed elettrotecnica): campi a sinistra, grafici al centro e
     /// risultati a destra.
     fn view_rf(&self) -> Element<'_, Message> {
-        let (left, center, results) = if self.workspace == Workspace::Plant {
+        let (left, center, results) = if self.workspace == Workspace::Dsp {
+            (
+                self.dsp.view_left(),
+                self.dsp.view_center(),
+                self.dsp.view_results(),
+            )
+        } else if self.workspace == Workspace::Plant {
             (
                 self.plant.view_left(),
                 self.plant.view_center(),
@@ -2026,6 +2052,7 @@ impl App {
                 tab("RF", icons::Glyph::Antenna, Workspace::Rf),
                 tab("Elettrotecnica", icons::Glyph::Sine, Workspace::Power),
                 tab("Impianti", icons::Glyph::Breaker, Workspace::Plant),
+                tab("Segnali", icons::Glyph::Wave, Workspace::Dsp),
             ]
             .spacing(2),
         )
@@ -2228,6 +2255,7 @@ impl App {
                 self.view_workspace_switch(),
                 space::horizontal(),
                 text(match (self.workspace, self.power.tool()) {
+                    (Workspace::Dsp, _) => self.dsp.title(),
                     (Workspace::Plant, _) => match self.plant.tool() {
                         plant::PlantTool::Protections => "Impianti · protezioni e selettività",
                         plant::PlantTool::Line => "Impianti · dimensionamento delle linee",
@@ -2597,7 +2625,9 @@ impl App {
         if self.workspace != Workspace::Schema {
             let power = self.workspace == Workspace::Power;
             let plant = self.workspace == Workspace::Plant;
+            let dsp = self.workspace == Workspace::Dsp;
             let hint = match (power, self.power.tool()) {
+                _ if dsp => Some(self.dsp.hint()),
                 _ if plant => Some(match self.plant.tool() {
                     plant::PlantTool::Protections => {
                         "Passa sopra il grafico per leggere i tempi · se le fasce non si \

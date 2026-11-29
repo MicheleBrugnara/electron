@@ -52,6 +52,8 @@ pub enum Glyph {
     Motor,
     /// Un interruttore modulare con la leva: le protezioni degli impianti.
     Breaker,
+    /// Un segnale campionato (steli sotto una sinusoide): l'area segnali.
+    Wave,
 }
 
 /// Il colore di un'icona.
@@ -531,6 +533,24 @@ pub fn draw(frame: &mut Frame, g: Glyph, k: f32, color: Color, width: f32) {
             s(poly(&[(12.0, 1.5), (12.0, 4.0)], false), frame);
             s(poly(&[(12.0, 20.0), (12.0, 22.5)], false), frame);
             s(poly(&[(10.0, 16.5), (14.0, 16.5)], false), frame);
+        }
+        Glyph::Wave => {
+            let wave: Vec<(f32, f32)> = (0..=24)
+                .map(|i| {
+                    let x = 3.0 + 18.0 * i as f32 / 24.0;
+                    (
+                        x,
+                        12.0 - 6.0 * (std::f32::consts::TAU * i as f32 / 24.0).sin(),
+                    )
+                })
+                .collect();
+            s(poly(&wave, false), frame);
+            for i in [0, 3, 6, 9, 12, 15, 18, 21, 24] {
+                let x = 3.0 + 18.0 * i as f32 / 24.0;
+                let y = 12.0 - 6.0 * (std::f32::consts::TAU * i as f32 / 24.0).sin();
+                frame.fill(&Path::circle(p(x, y), 1.3 * k), color);
+            }
+            s(poly(&[(2.0, 20.5), (22.0, 20.5)], false), frame);
         }
         Glyph::Info => {
             s(Path::circle(p(12.0, 12.0), 9.0 * k), frame);
