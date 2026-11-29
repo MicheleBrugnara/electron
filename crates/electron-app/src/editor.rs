@@ -278,7 +278,7 @@ impl canvas::Program<Message> for Editor<'_> {
 
         // Fili, colorati in base alla tensione del nodo.
         for (i, w) in app.schematic.wires.iter().enumerate() {
-            let color = if app.selected_wire == Some(i) {
+            let color = if app.selected_wire == Some(i) || app.multi_wires.contains(&i) {
                 accent
             } else if let Some(v) = app.node_voltage_at(w.a) {
                 voltage_color(v)
@@ -339,7 +339,7 @@ impl canvas::Program<Message> for Editor<'_> {
 
         // Componenti.
         for c in &app.schematic.components {
-            let selected = app.selected == Some(c.id);
+            let selected = app.selected == Some(c.id) || app.multi.contains(&c.id);
             let place = Placement {
                 center: state.to_screen(c.position),
                 unit,
@@ -355,6 +355,26 @@ impl canvas::Program<Message> for Editor<'_> {
             }
             let lines = vec![c.name.clone(), crate::parts::short_value(&c.kind)];
             symbols::label(&mut frame, c, &place, &lines, Color { a: 0.85, ..ink });
+        }
+
+        // Riquadro di selezione.
+        if let Some((a, b)) = app.marquee {
+            let (pa, pb) = (state.to_screen(a), state.to_screen(b));
+            let rect = Path::rectangle(
+                Point::new(pa.x.min(pb.x), pa.y.min(pb.y)),
+                iced::Size::new((pa.x - pb.x).abs(), (pa.y - pb.y).abs()),
+            );
+            frame.fill(&rect, Color { a: 0.08, ..accent });
+            frame.stroke(
+                &rect,
+                Stroke {
+                    line_dash: canvas::LineDash {
+                        segments: &[6.0, 4.0],
+                        offset: 0,
+                    },
+                    ..Stroke::default().with_color(accent).with_width(1.2)
+                },
+            );
         }
 
         // Sonde dell'oscilloscopio.

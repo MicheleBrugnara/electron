@@ -154,6 +154,11 @@ pub const SHEETS: &[Sheet] = &[
         title: "Risonanza e adattamento d'impedenza",
         body: include_str!("../schede/rf.md"),
     },
+    Sheet {
+        id: "pcb",
+        title: "Dalla simulazione al PCB",
+        body: include_str!("../schede/pcb.md"),
+    },
 ];
 
 /// Cerca una scheda per identificatore.

@@ -30,6 +30,27 @@ use electron_sim::{OperatingPoint, Transient, TransientParams};
 
 use parts::PartKind;
 
+/// Il primo campo della finestrella dei parametri, che riceve il fuoco all'apertura.
+const DIALOG_FIELD: &str = "dialog-field";
+
+/// Il valore della serie E12 subito sopra (`up`) o sotto quello dato.
+fn e12_step(value: f64, up: bool) -> f64 {
+    if value <= 0.0 || !value.is_finite() {
+        return if up { 1.0 } else { value };
+    }
+    let decade = value.log10().floor() as i32;
+    let candidates =
+        (decade - 1..=decade + 1).flat_map(|d| catalog::E12.iter().map(move |m| m * 10f64.powi(d)));
+    let tol = value * 1e-6;
+    if up {
+        candidates
+            .filter(|&v| v > value + tol)
+            .fold(f64::INFINITY, f64::min)
+    } else {
+        candidates.filter(|&v| v < value - tol).fold(0.0, f64::max)
+    }
+}
+
 fn main() -> iced::Result {
     iced::application(App::new, App::update, App::view)
         .title(App::title)
@@ -54,6 +75,15 @@ pub enum Tool {
 pub enum Panel {
     Properties,
     Theory,
+}
+
+/// Che cosa esportare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportKind {
+    /// Distinta materiali in CSV.
+    Bom,
+    /// Netlist per l'editor PCB di KiCad.
+    Kicad,
 }
 
 /// Lo strumento mostrato nel pannello in basso.
@@ -221,6 +251,9 @@ pub enum Message {
     Rotate,
     Delete,
     FieldChanged(usize, String),
+    /// ▲▼ accanto a un valore: il valore E12 successivo (true) o precedente.
+    StepField(usize, bool),
+    CloseDialog,
     PartChosen(PartChoice),
     WaveChosen(WaveKind),
     TStop(String),
@@ -231,6 +264,8 @@ pub enum Message {
     Opened(Option<(PathBuf, String)>),
     Save,
     SavedTo(Option<PathBuf>),
+    Export(ExportKind),
+    ExportedTo(ExportKind, Option<PathBuf>),
     LoadExample(usize),
     InsertTemplate(usize),
     Undo,
@@ -261,6 +296,15 @@ pub struct App {
     place_rotation: Rotation,
     selected: Option<ComponentId>,
     selected_wire: Option<usize>,
+    /// Riquadro di selezione in corso (angolo di partenza e angolo attuale).
+    pub marquee: Option<(GridPoint, GridPoint)>,
+    /// Componenti e fili scelti con il riquadro.
+    pub multi: Vec<ComponentId>,
+    pub multi_wires: Vec<usize>,
+    /// La finestrella dei parametri aperta con il doppio clic.
+    pub dialog: Option<ComponentId>,
+    /// L'ultimo clic su un componente, per riconoscere il doppio clic.
+    last_click: Option<(ComponentId, std::time::Instant)>,
     wire_start: Option<GridPoint>,
     /// Componente trascinato e distanza tra il punto afferrato e il suo centro.
     dragging: Option<(ComponentId, GridPoint)>,
@@ -362,6 +406,11 @@ impl App {
             place_rotation: Rotation::R0,
             selected: None,
             selected_wire: None,
+            marquee: None,
+            multi: Vec::new(),
+            multi_wires: Vec::new(),
+            dialog: None,
+            last_click: None,
             wire_start: None,
             dragging: None,
             moved: false,
@@ -730,6 +779,9 @@ impl App {
             self.selected = None;
         }
         self.selected_wire = None;
+        self.multi.clear();
+        self.multi_wires.clear();
+        self.marquee = None;
         self.dragging = None;
         self.drag_wires = None;
         self.wire_start = None;
@@ -774,7 +826,36 @@ impl App {
             .unwrap_or_default();
     }
 
+    /// Seleziona i componenti e i fili che stanno per intero nel rettangolo `a`–`b`.
+    fn select_area(&mut self, a: GridPoint, b: GridPoint) {
+        let (x0, x1) = (a.x.min(b.x), a.x.max(b.x));
+        let (y0, y1) = (a.y.min(b.y), a.y.max(b.y));
+        let inside = |p: GridPoint| (x0..=x1).contains(&p.x) && (y0..=y1).contains(&p.y);
+        self.multi = self
+            .schematic
+            .components
+            .iter()
+            .filter(|c| inside(c.position) && c.pins().into_iter().all(inside))
+            .map(|c| c.id)
+            .collect();
+        self.multi_wires = self
+            .schematic
+            .wires
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| inside(w.a) && inside(w.b))
+            .map(|(i, _)| i)
+            .collect();
+        // Un solo componente: si seleziona come con un clic, per vederne le proprietà.
+        if self.multi.len() == 1 && self.multi_wires.is_empty() {
+            let id = self.multi.pop();
+            self.select(id);
+        }
+    }
+
     fn select(&mut self, id: Option<ComponentId>) {
+        self.multi.clear();
+        self.multi_wires.clear();
         if id != self.selected {
             self.selected = id;
             self.sweep_field = 0;
@@ -1043,7 +1124,20 @@ impl App {
                         .map(|c| (c.id, c.position));
                     match hit {
                         Some((id, pos)) => {
+                            let now = std::time::Instant::now();
+                            let double = self.last_click.is_some_and(|(last, t)| {
+                                last == id && now.duration_since(t).as_millis() < 450
+                            });
                             self.select(Some(id));
+                            if double {
+                                self.last_click = None;
+                                self.dialog = Some(id);
+                                self.dragging = None;
+                                self.drag_wires = None;
+                                return iced::widget::operation::focus(DIALOG_FIELD)
+                                    .chain(iced::widget::operation::select_all(DIALOG_FIELD));
+                            }
+                            self.last_click = Some((id, now));
                             let pins = self
                                 .schematic
                                 .component(id)
@@ -1058,6 +1152,10 @@ impl App {
                             self.select(None);
                             self.selected_wire =
                                 editor::wire_at(&self.schematic.wires, exact.0, exact.1);
+                            // Sul vuoto parte il riquadro di selezione.
+                            if self.selected_wire.is_none() {
+                                self.marquee = Some((snapped, snapped));
+                            }
                         }
                     }
                 }
@@ -1098,6 +1196,9 @@ impl App {
                 }
             },
             Message::Dragged(p) => {
+                if let Some((_, corner)) = &mut self.marquee {
+                    *corner = p;
+                }
                 if let Some((id, grab)) = self.dragging {
                     if let Some(c) = self.schematic.component_mut(id) {
                         let new = GridPoint::new(p.x - grab.x, p.y - grab.y);
@@ -1113,18 +1214,39 @@ impl App {
                 }
             }
             Message::Released => {
+                if let Some((a, b)) = self.marquee.take() {
+                    self.select_area(a, b);
+                }
                 self.drag_wires = None;
                 if self.dragging.take().is_some() && self.moved {
                     self.changed();
                 }
             }
+            Message::CloseDialog => self.dialog = None,
+            Message::StepField(i, up) => {
+                let next = self
+                    .selected
+                    .and_then(|id| self.schematic.component(id))
+                    .and_then(|c| {
+                        parts::fields(&c.kind)
+                            .get(i)
+                            .map(|f| format_si(e12_step(f.value, up), f.unit).replace(' ', ""))
+                    });
+                if let Some(v) = next {
+                    return self.update(Message::FieldChanged(i, v));
+                }
+            }
             Message::Cancel => {
-                if self.wire_start.is_some() {
+                if self.dialog.is_some() {
+                    self.dialog = None;
+                } else if self.wire_start.is_some() {
                     self.wire_start = None;
                 } else if self.tool != Tool::Select {
                     self.tool = Tool::Select;
                 } else {
                     self.select(None);
+                    self.multi.clear();
+                    self.multi_wires.clear();
                 }
             }
             Message::Rotate => {
@@ -1144,7 +1266,19 @@ impl App {
                 }
             }
             Message::Delete => {
-                if let Some(id) = self.selected.take() {
+                if !self.multi.is_empty() || !self.multi_wires.is_empty() {
+                    for id in std::mem::take(&mut self.multi) {
+                        self.schematic.remove(id);
+                    }
+                    let mut wires = std::mem::take(&mut self.multi_wires);
+                    wires.sort_unstable();
+                    for i in wires.into_iter().rev() {
+                        if i < self.schematic.wires.len() {
+                            self.schematic.wires.remove(i);
+                        }
+                    }
+                    self.changed();
+                } else if let Some(id) = self.selected.take() {
                     self.schematic.remove(id);
                     self.changed();
                 } else if let Some(i) = self.selected_wire.take() {
@@ -1245,6 +1379,33 @@ impl App {
                     );
                 }
             }
+            Message::Export(kind) => {
+                let stem = self
+                    .file
+                    .as_ref()
+                    .and_then(|p| p.file_stem())
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "schema".into());
+                let (filter, ext, name) = match kind {
+                    ExportKind::Bom => {
+                        ("Distinta materiali (CSV)", "csv", format!("{stem}-bom.csv"))
+                    }
+                    ExportKind::Kicad => ("Netlist KiCad", "net", format!("{stem}.net")),
+                };
+                return Task::perform(
+                    async move {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter(filter, &[ext])
+                            .set_file_name(name)
+                            .save_file()
+                            .await
+                            .map(|h| h.path().to_path_buf())
+                    },
+                    move |p| Message::ExportedTo(kind, p),
+                );
+            }
+            Message::ExportedTo(kind, Some(path)) => self.export_to(kind, &path),
+            Message::ExportedTo(_, None) => {}
             Message::SavedTo(Some(path)) => self.save_to(path),
             Message::SavedTo(None) => {}
             Message::LoadExample(i) => self.load_example(i),
@@ -1310,6 +1471,35 @@ impl App {
         }
     }
 
+    fn export_to(&mut self, kind: ExportKind, path: &std::path::Path) {
+        let content = match kind {
+            ExportKind::Bom => Ok(electron_core::export::bom_csv(&self.schematic)),
+            ExportKind::Kicad => {
+                let source = self
+                    .file
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "schema.electron".into());
+                electron_core::export::kicad_netlist(&self.schematic, &source)
+                    .map_err(|e| e.to_string())
+            }
+        };
+        self.status = Some(match content {
+            Ok(text) => match std::fs::write(path, text) {
+                Ok(()) => match kind {
+                    ExportKind::Bom => format!("Distinta materiali salvata in {}", path.display()),
+                    ExportKind::Kicad => format!(
+                        "Netlist salvata in {}. In KiCad: editor PCB → File → Importa → Netlist.",
+                        path.display()
+                    ),
+                },
+                Err(e) => format!("Impossibile scrivere {}: {e}", path.display()),
+            },
+            Err(e) => e,
+        });
+    }
+
     // ---- Interfaccia ----
 
     fn view(&self) -> Element<'_, Message> {
@@ -1327,11 +1517,15 @@ impl App {
             container(editor).width(Length::Fill).height(Length::Fill),
             self.view_instruments(),
         ];
-        column![
+        let main: Element<'_, Message> = column![
             top,
             row![left, center.width(Length::Fill), right].height(Length::Fill)
         ]
-        .into()
+        .into();
+        match self.view_dialog() {
+            Some(dialog) => iced::widget::stack![main, dialog].into(),
+            None => main,
+        }
     }
 
     fn view_top_bar(&self) -> Element<'_, Message> {
@@ -1357,6 +1551,12 @@ impl App {
             button(text("Salva").size(14))
                 .style(button::text)
                 .on_press(Message::Save),
+            button(text("Distinta").size(14))
+                .style(button::text)
+                .on_press(Message::Export(ExportKind::Bom)),
+            button(text("KiCad").size(14))
+                .style(button::text)
+                .on_press(Message::Export(ExportKind::Kicad)),
             space::horizontal().width(12),
             button(text("↶ Annulla").size(14))
                 .style(button::text)
@@ -1460,6 +1660,35 @@ impl App {
     fn view_properties(&self) -> Element<'_, Message> {
         let mut col = Column::new().spacing(10).padding(14).width(300);
         let selected = self.selected.and_then(|id| self.schematic.component(id));
+        if !self.multi.is_empty() || !self.multi_wires.is_empty() {
+            let (nc, nw) = (self.multi.len(), self.multi_wires.len());
+            let count = |n: usize, one: &str, many: &str| {
+                format!("{n} {}", if n == 1 { one } else { many })
+            };
+            col = col.push(text("Selezione").size(18));
+            col = col.push(
+                text(format!(
+                    "{} e {} selezionati.",
+                    count(nc, "componente", "componenti"),
+                    count(nw, "filo", "fili")
+                ))
+                .size(13),
+            );
+            col = col.push(
+                button(text("Elimina la selezione").size(13))
+                    .style(button::danger)
+                    .on_press(Message::Delete),
+            );
+            col = col.push(
+                text("Oppure premi Canc. Esc annulla la selezione.")
+                    .size(12)
+                    .style(text::secondary),
+            );
+            return container(scrollable(col))
+                .height(Length::Fill)
+                .style(container::rounded_box)
+                .into();
+        }
         match selected {
             None => {
                 col = col.push(text("Proprietà").size(18));
@@ -1484,70 +1713,7 @@ impl App {
             }
             Some(c) => {
                 col = col.push(text(format!("{} · {}", c.name, c.kind.display_name())).size(18));
-                match &c.kind {
-                    ComponentKind::Diode { .. }
-                    | ComponentKind::Bjt { .. }
-                    | ComponentKind::Mosfet { .. }
-                    | ComponentKind::OpAmp { .. } => {
-                        let family = parts::family(&c.kind);
-                        let options: Vec<PartChoice> = family
-                            .iter()
-                            .enumerate()
-                            .map(|(index, p)| PartChoice {
-                                index,
-                                code: p.code,
-                            })
-                            .collect();
-                        let current = catalog::code_of(&c.kind)
-                            .and_then(|code| options.iter().find(|o| o.code == code).cloned());
-                        let description = match &current {
-                            Some(o) => family[o.index].description,
-                            None => {
-                                "Parametri modificati a mano: non corrisponde più a un \
-                                     componente del catalogo."
-                            }
-                        };
-                        col = col.push(text("Componente").size(12).style(text::secondary));
-                        col = col.push(
-                            pick_list(options, current, Message::PartChosen).width(Length::Fill),
-                        );
-                        col = col.push(text(description).size(12).style(text::secondary));
-                    }
-                    ComponentKind::VoltageSource { waveform }
-                    | ComponentKind::CurrentSource { waveform } => {
-                        col = col.push(text("Forma d'onda").size(12).style(text::secondary));
-                        col = col.push(
-                            pick_list(
-                                WaveKind::ALL,
-                                Some(WaveKind::of(waveform)),
-                                Message::WaveChosen,
-                            )
-                            .width(Length::Fill),
-                        );
-                    }
-                    _ => {}
-                }
-                for (i, f) in parts::fields(&c.kind).iter().enumerate() {
-                    let value = self.field_inputs.get(i).cloned().unwrap_or_default();
-                    let valid = parse_si(&value).is_some();
-                    col = col.push(
-                        text(format!("{} ({})", f.label, f.unit))
-                            .size(12)
-                            .style(text::secondary),
-                    );
-                    col = col.push(
-                        text_input("valore, es. 4k7", &value)
-                            .on_input(move |s| Message::FieldChanged(i, s))
-                            .padding(6)
-                            .style(move |theme: &Theme, status| {
-                                let mut s = text_input::default(theme, status);
-                                if !valid {
-                                    s.border.color = Color::from_rgb(0.9, 0.35, 0.35);
-                                }
-                                s
-                            }),
-                    );
-                }
+                col = col.push(self.view_parameters(c, false));
                 if let Some(reading) = self.component_reading(c.id) {
                     col = col.push(space::vertical().height(6));
                     col = col.push(
@@ -1596,6 +1762,165 @@ impl App {
             .height(Length::Fill)
             .style(container::rounded_box)
             .into()
+    }
+
+    /// Il modello di catalogo (o la forma d'onda) e i campi numerici di un componente,
+    /// usati sia nel pannello Proprietà sia nella finestrella del doppio clic.
+    fn view_parameters<'a>(
+        &'a self,
+        c: &'a electron_core::Component,
+        in_dialog: bool,
+    ) -> Element<'a, Message> {
+        let mut col = Column::new().spacing(8);
+        match &c.kind {
+            ComponentKind::Diode { .. }
+            | ComponentKind::Bjt { .. }
+            | ComponentKind::Mosfet { .. }
+            | ComponentKind::OpAmp { .. } => {
+                let family = parts::family(&c.kind);
+                let options: Vec<PartChoice> = family
+                    .iter()
+                    .enumerate()
+                    .map(|(index, p)| PartChoice {
+                        index,
+                        code: p.code,
+                    })
+                    .collect();
+                let current = catalog::code_of(&c.kind)
+                    .and_then(|code| options.iter().find(|o| o.code == code).cloned());
+                let description = match &current {
+                    Some(o) => family[o.index].description,
+                    None => {
+                        "Parametri modificati a mano: non corrisponde più a un \
+                             componente del catalogo."
+                    }
+                };
+                col = col.push(text("Componente").size(12).style(text::secondary));
+                col =
+                    col.push(pick_list(options, current, Message::PartChosen).width(Length::Fill));
+                col = col.push(text(description).size(12).style(text::secondary));
+            }
+            ComponentKind::VoltageSource { waveform }
+            | ComponentKind::CurrentSource { waveform } => {
+                col = col.push(text("Forma d'onda").size(12).style(text::secondary));
+                col = col.push(
+                    pick_list(
+                        WaveKind::ALL,
+                        Some(WaveKind::of(waveform)),
+                        Message::WaveChosen,
+                    )
+                    .width(Length::Fill),
+                );
+            }
+            _ => {}
+        }
+        for (i, f) in parts::fields(&c.kind).iter().enumerate() {
+            let value = self.field_inputs.get(i).cloned().unwrap_or_default();
+            let valid = parse_si(&value).is_some();
+            col = col.push(
+                text(format!("{} ({})", f.label, f.unit))
+                    .size(12)
+                    .style(text::secondary),
+            );
+            let mut input = text_input("valore, es. 4k7", &value)
+                .on_input(move |s| Message::FieldChanged(i, s))
+                .padding(6)
+                .style(move |theme: &Theme, status| {
+                    let mut s = text_input::default(theme, status);
+                    if !valid {
+                        s.border.color = Color::from_rgb(0.9, 0.35, 0.35);
+                    }
+                    s
+                });
+            if in_dialog && i == 0 {
+                input = input.id(DIALOG_FIELD).on_submit(Message::CloseDialog);
+            }
+            if matches!(f.unit, "Ω" | "F" | "H") {
+                let step = |label: &'static str, up: bool| {
+                    button(text(label).size(12))
+                        .style(button::secondary)
+                        .padding([6, 9])
+                        .on_press(Message::StepField(i, up))
+                };
+                col = col.push(
+                    row![input, step("▼", false), step("▲", true)]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                );
+            } else {
+                col = col.push(input);
+            }
+        }
+        col.into()
+    }
+
+    /// La finestrella aperta dal doppio clic su un componente.
+    fn view_dialog(&self) -> Option<Element<'_, Message>> {
+        let c = self
+            .dialog
+            .filter(|&id| self.selected == Some(id))
+            .and_then(|id| self.schematic.component(id))?;
+        let has_fields = !parts::fields(&c.kind).is_empty();
+        let mut col = Column::new().spacing(10).padding(18).width(340);
+        col = col.push(
+            row![
+                text(format!("{} · {}", c.name, c.kind.display_name())).size(18),
+                space::horizontal(),
+                button(text("✕").size(14))
+                    .style(button::text)
+                    .on_press(Message::CloseDialog),
+            ]
+            .align_y(Alignment::Center),
+        );
+        col = col.push(self.view_parameters(c, true));
+        if !has_fields {
+            col = col.push(
+                text("Questo componente non ha valori da impostare.")
+                    .size(12)
+                    .style(text::secondary),
+            );
+        }
+        col = col.push(
+            text(if has_fields {
+                "Le modifiche si applicano mentre scrivi. ▲▼ passano al valore E12 vicino. \
+                 Invio o Esc chiudono."
+            } else {
+                "Esc chiude."
+            })
+            .size(12)
+            .style(text::secondary),
+        );
+        col = col.push(
+            row![
+                button(text("Ruota (R)").size(13))
+                    .style(button::secondary)
+                    .on_press(Message::Rotate),
+                button(text("Elimina").size(13))
+                    .style(button::danger)
+                    .on_press(Message::Delete),
+                space::horizontal(),
+                button(text("Fatto").size(13))
+                    .style(button::primary)
+                    .on_press(Message::CloseDialog),
+            ]
+            .spacing(8),
+        );
+        let card = container(col).style(|theme: &Theme| {
+            let mut s = container::rounded_box(theme);
+            s.background = Some(theme.extended_palette().background.base.color.into());
+            s.border = s
+                .border
+                .rounded(10)
+                .width(1)
+                .color(theme.extended_palette().background.strong.color);
+            s
+        });
+        let backdrop =
+            iced::widget::mouse_area(iced::widget::center(iced::widget::opaque(card)).style(
+                |_| container::Style::default().background(Color::from_rgba(0.0, 0.0, 0.0, 0.35)),
+            ))
+            .on_press(Message::CloseDialog);
+        Some(iced::widget::opaque(backdrop))
     }
 
     fn view_theory(&self) -> Element<'_, Message> {
@@ -2042,5 +2367,22 @@ impl App {
             .width(Length::Fill)
             .height(230);
         column![controls, plot, readings].spacing(6).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::e12_step;
+
+    #[test]
+    fn passo_e12() {
+        let close = |a: f64, b: f64| (a - b).abs() < b * 1e-9;
+        assert!(close(e12_step(1000.0, true), 1200.0));
+        assert!(close(e12_step(1000.0, false), 820.0));
+        assert!(close(e12_step(8200.0, true), 10_000.0));
+        // Un valore fuori serie va al vicino nella direzione chiesta.
+        assert!(close(e12_step(4600.0, true), 4700.0));
+        assert!(close(e12_step(4600.0, false), 3900.0));
+        assert!(close(e12_step(220e-9, true), 270e-9));
     }
 }
