@@ -240,6 +240,16 @@ pub const SHEETS: &[Sheet] = &[
         body: include_str!("../schede/wavelet.md"),
     },
     Sheet {
+        id: "campionamento",
+        title: "Campionamento e quantizzazione: Nyquist, aliasing, dither",
+        body: include_str!("../schede/campionamento.md"),
+    },
+    Sheet {
+        id: "convoluzione",
+        title: "Convoluzione e correlazione",
+        body: include_str!("../schede/convoluzione.md"),
+    },
+    Sheet {
         id: "pcb",
         title: "Dalla simulazione al PCB",
         body: include_str!("../schede/pcb.md"),

@@ -15,7 +15,10 @@
 //!   zero-padding, spettrogramma (STFT).
 //! - [`signal`]: segnali di prova, anche le funzioni di Donoho e Johnstone.
 //! - [`wavelet`]: DWT, scomposizione in livelli, pulizia dal rumore, CWT.
+//! - [`sampling`]: aliasing, ricostruzione, quantizzazione e dither.
+//! - [`conv`]: convoluzione lineare e circolare, correlazione.
 
+pub mod conv;
 pub mod cplx;
 pub mod design;
 
@@ -26,6 +29,7 @@ pub mod fir;
 pub mod iir;
 pub mod remez;
 pub mod roots;
+pub mod sampling;
 pub mod signal;
 pub mod spectrum;
 pub mod wavelet;
