@@ -42,6 +42,10 @@ pub enum Glyph {
     Antenna,
     /// Carta di Smith stilizzata.
     Smith,
+    /// Sinusoide in un cerchio, come il simbolo del generatore alternato: l'elettrotecnica.
+    Sine,
+    /// Tre fasori a 120°: il trifase.
+    ThreePhase,
 }
 
 /// Il colore di un'icona.
@@ -464,6 +468,27 @@ pub fn draw(frame: &mut Frame, g: Glyph, k: f32, color: Color, width: f32) {
             s(poly(&[(3.0, 12.0), (21.0, 12.0)], false), frame);
             s(arc(21.0, 3.0, 9.0, 90.0, 180.0), frame);
             s(arc(21.0, 21.0, 9.0, 180.0, 270.0), frame);
+        }
+        Glyph::Sine => {
+            s(Path::circle(p(12.0, 12.0), 9.0 * k), frame);
+            let wave: Vec<(f32, f32)> = (0..=24)
+                .map(|i| {
+                    let x = 6.0 + 12.0 * i as f32 / 24.0;
+                    let y = 12.0 - 3.6 * (std::f32::consts::TAU * i as f32 / 24.0).sin();
+                    (x, y)
+                })
+                .collect();
+            s(poly(&wave, false), frame);
+        }
+        Glyph::ThreePhase => {
+            for a in [90.0f32, 210.0, 330.0] {
+                let (x, y) = (
+                    12.0 + 8.5 * a.to_radians().cos(),
+                    13.0 - 8.5 * a.to_radians().sin(),
+                );
+                s(poly(&[(12.0, 13.0), (x, y)], false), frame);
+                frame.fill(&Path::circle(p(x, y), 1.5 * k), color);
+            }
         }
         Glyph::Info => {
             s(Path::circle(p(12.0, 12.0), 9.0 * k), frame);

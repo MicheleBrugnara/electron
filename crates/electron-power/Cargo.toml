@@ -1,0 +1,10 @@
+[package]
+name = "electron-power"
+description = "Calcoli di elettrotecnica di ElectrON: fasori, monofase, trifase, rifasamento"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+electron-rf.workspace = true

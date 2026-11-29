@@ -9,6 +9,7 @@ mod history;
 mod icons;
 mod parts;
 mod plot;
+mod power;
 mod prefs;
 mod rf;
 mod scope;
@@ -82,11 +83,13 @@ pub enum LeftTab {
     Examples,
 }
 
-/// L'area di lavoro: lo schema del circuito oppure gli strumenti di progetto RF.
+/// L'area di lavoro: lo schema del circuito, gli strumenti di progetto RF o quelli di
+/// elettrotecnica.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Workspace {
     Schema,
     Rf,
+    Power,
 }
 
 /// Le finestre sovrapposte dell'aiuto.
@@ -337,6 +340,7 @@ pub enum Message {
     ToggleSwitch,
     ShowWorkspace(Workspace),
     Rf(rf::Msg),
+    Power(power::Msg),
 }
 
 pub struct App {
@@ -403,6 +407,7 @@ pub struct App {
     press_toggle: Option<ComponentId>,
     workspace: Workspace,
     rf: rf::RfState,
+    power: power::PowerState,
 }
 
 /// I fili com'erano all'inizio di un trascinamento e, per quelli collegati al componente,
@@ -513,6 +518,7 @@ impl App {
             press_toggle: None,
             workspace: Workspace::Schema,
             rf: rf::RfState::default(),
+            power: power::PowerState::default(),
         };
         // ELECTRON_TEMA=chiaro|scuro sceglie il tema senza toccare le preferenze.
         match std::env::var("ELECTRON_TEMA").as_deref() {
@@ -618,6 +624,26 @@ impl App {
                 .and_then(|v| v.parse::<usize>().ok())
             {
                 let _ = app.rf.update(rf::Msg::Use(n, true));
+            }
+        }
+        // ELECTRON_AREA=monofase|trifase apre l'elettrotecnica; ELECTRON_RIFASA=1 collega i
+        // condensatori, ELECTRON_TRIFASE_ESEMPIO=n sceglie un esempio trifase.
+        let area = std::env::var("ELECTRON_AREA").unwrap_or_default();
+        if area == "monofase" || area == "trifase" {
+            app.workspace = Workspace::Power;
+            app.overlay = None;
+            let rifasa = std::env::var("ELECTRON_RIFASA").as_deref() == Ok("1");
+            if area == "trifase" {
+                app.power.update(power::Msg::Tool(power::PowerTool::Three));
+                if let Some(n) = std::env::var("ELECTRON_TRIFASE_ESEMPIO")
+                    .ok()
+                    .and_then(|v| v.parse::<usize>().ok())
+                {
+                    app.power.update(power::three_example(n));
+                }
+                app.power.update(power::correct_three(rifasa));
+            } else {
+                app.power.update(power::correct_single(rifasa));
             }
         }
         // L'esempio aperto all'avvio è il punto di partenza: non si annulla.
@@ -1320,8 +1346,8 @@ impl App {
         ) {
             self.overlay = None;
         }
-        // Nell'area RF le scorciatoie dello schema non devono toccarlo di nascosto.
-        if self.workspace == Workspace::Rf
+        // Fuori dallo schema le sue scorciatoie non devono toccarlo di nascosto.
+        if self.workspace != Workspace::Schema
             && matches!(
                 message,
                 Message::SelectTool(_)
@@ -1340,11 +1366,20 @@ impl App {
             Message::ShowWorkspace(w) => {
                 self.workspace = w;
                 self.overlay = None;
-                if w == Workspace::Rf && self.panel == Panel::Theory && self.sheet_id != "smith" {
+                let sheets: &[&str] = match w {
+                    Workspace::Schema => &[],
+                    Workspace::Rf => &["smith", "lna", "spettro-rf", "antenne"],
+                    Workspace::Power => &["fasori", "trifase"],
+                };
+                if w != Workspace::Schema
+                    && self.panel == Panel::Theory
+                    && !sheets.contains(&self.sheet_id)
+                {
                     self.panel = Panel::Properties;
                 }
             }
             Message::Rf(m) => return self.rf.update(m),
+            Message::Power(m) => self.power.update(m),
             Message::SelectTool(tool) => {
                 self.tool = tool;
                 self.wire_start = None;
@@ -1811,7 +1846,7 @@ impl App {
     // ---- Interfaccia ----
 
     fn view(&self) -> Element<'_, Message> {
-        if self.workspace == Workspace::Rf {
+        if self.workspace != Workspace::Schema {
             return self.view_rf();
         }
         let right = match self.panel {
@@ -1859,9 +1894,24 @@ impl App {
         }
     }
 
+    /// Le aree di progetto (RF ed elettrotecnica): campi a sinistra, grafici al centro e
+    /// risultati a destra.
     fn view_rf(&self) -> Element<'_, Message> {
+        let (left, center, results) = if self.workspace == Workspace::Power {
+            (
+                self.power.view_left(),
+                self.power.view_center(),
+                self.power.view_results(),
+            )
+        } else {
+            (
+                self.rf.view_left(),
+                self.rf.view_center(),
+                self.rf.view_results(),
+            )
+        };
         let right = match self.panel {
-            Panel::Properties => self.right_panel(self.rf.view_results()),
+            Panel::Properties => self.right_panel(results),
             Panel::Theory => self.view_theory(),
         };
         let vline = || {
@@ -1874,9 +1924,9 @@ impl App {
             self.view_top_bar(),
             widgets::hrule(),
             row![
-                self.rf.view_left(),
+                left,
                 vline(),
-                container(self.rf.view_center())
+                container(center)
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .style(theme::panel),
@@ -1925,6 +1975,7 @@ impl App {
             row![
                 tab("Schema", icons::Glyph::Wire, Workspace::Schema),
                 tab("RF", icons::Glyph::Antenna, Workspace::Rf),
+                tab("Elettrotecnica", icons::Glyph::Sine, Workspace::Power),
             ]
             .spacing(2),
         )
@@ -2120,17 +2171,25 @@ impl App {
             .and_then(|p| p.file_stem())
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "Schema senza nome".into());
-        let bar = if self.workspace == Workspace::Rf {
+        let bar = if self.workspace != Workspace::Schema {
             row![
                 logo,
                 space::horizontal().width(theme::SPACE_LG),
                 self.view_workspace_switch(),
                 space::horizontal(),
-                text(match self.rf.tool() {
-                    rf::RfTool::Matching => "Progetto RF · reti di adattamento",
-                    rf::RfTool::Lna => "Progetto RF · amplificatore a basso rumore",
-                    rf::RfTool::Spectrum => "Progetto RF · analisi spettrale",
-                    rf::RfTool::Antenna => "Progetto RF · antenne",
+                text(match (self.workspace, self.power.tool()) {
+                    (Workspace::Power, power::PowerTool::Single) => {
+                        "Elettrotecnica · monofase, potenze e rifasamento"
+                    }
+                    (Workspace::Power, power::PowerTool::Three) => {
+                        "Elettrotecnica · sistemi trifase"
+                    }
+                    _ => match self.rf.tool() {
+                        rf::RfTool::Matching => "Progetto RF · reti di adattamento",
+                        rf::RfTool::Lna => "Progetto RF · amplificatore a basso rumore",
+                        rf::RfTool::Spectrum => "Progetto RF · analisi spettrale",
+                        rf::RfTool::Antenna => "Progetto RF · antenne",
+                    },
                 })
                 .size(theme::TEXT_SM)
                 .style(theme::text_secondary),
@@ -2474,9 +2533,21 @@ impl App {
     /// La barra di stato in basso: cosa fa lo strumento attivo, lo stato della simulazione
     /// e l'ultimo messaggio.
     fn view_status_bar(&self) -> Element<'_, Message> {
-        if self.workspace == Workspace::Rf {
+        if self.workspace != Workspace::Schema {
+            let power = self.workspace == Workspace::Power;
+            let hint = match (power, self.power.tool()) {
+                (true, power::PowerTool::Single) => Some(
+                    "Passa sopra le punte delle frecce per leggere i fasori · aggiungi i \
+                     carichi dal menu a sinistra",
+                ),
+                (true, power::PowerTool::Three) => Some(
+                    "Togli la spunta a una fase per aprirla · senza neutro il centro stella \
+                     del carico si sposta",
+                ),
+                _ => None,
+            };
             let bar = row![
-                text(match self.rf.tool() {
+                text(hint.unwrap_or(match self.rf.tool() {
                     rf::RfTool::Matching => {
                         "Clic sulla carta per spostare il carico · aggiungi elementi dal \
                          pannello di sinistra · ▲▼ passano al valore di commercio vicino"
@@ -2493,13 +2564,17 @@ impl App {
                         "Passa sopra lo spettro per leggere le righe · i prodotti del 3° ordine \
                          sono in rosso"
                     }
-                })
+                }))
                 .size(theme::TEXT_XS)
                 .style(theme::text_secondary),
                 space::horizontal(),
-                text("Componenti ideali, senza perdite né parassiti")
-                    .size(theme::TEXT_XS)
-                    .style(theme::text_muted),
+                text(if power {
+                    "Regime sinusoidale, generatore simmetrico e linee ideali"
+                } else {
+                    "Componenti ideali, senza perdite né parassiti"
+                })
+                .size(theme::TEXT_XS)
+                .style(theme::text_muted),
             ]
             .spacing(theme::SPACE_MD)
             .align_y(Alignment::Center);
@@ -2603,7 +2678,7 @@ impl App {
         container(
             row![
                 tab(
-                    if self.workspace == Workspace::Rf {
+                    if self.workspace != Workspace::Schema {
                         "Risultati"
                     } else {
                         "Proprietà"

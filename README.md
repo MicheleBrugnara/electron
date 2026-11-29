@@ -43,6 +43,16 @@ Applicazione desktop in Rust per macOS e Windows.
 - **Potenza e RF**: esempi di convertitore buck 12 V → 5 V e boost 5 V → 12 V con
   componenti reali, e di rete di adattamento a L a 10 MHz, con le schede su convertitori
   switching, risonanza e adattamento d'impedenza.
+- **Elettrotecnica** (pulsante "Elettrotecnica" in alto):
+  - **monofase**: carichi in parallelo descritti con potenza e cos φ o come impedenza,
+    diagramma dei fasori con le correnti testa a coda, triangolo delle potenze, tensione,
+    corrente e potenza istantanea, perdite nella linea;
+  - **trifase**: carico a stella con o senza neutro o a triangolo, anche squilibrato o con
+    un ramo aperto, corrente nel neutro, spostamento del centro stella (Millman) con
+    l'avviso di sovratensione, inserzione Aron;
+  - **rifasamento** monofase e trifase: capacità ideale, condensatori in commercio
+    (µF a 450 V~, kvar a 400 V) e confronto prima e dopo;
+  - schede di teoria su fasori, potenze, rifasamento e sistemi trifase.
 - **Componenti reali** dal catalogo, con i parametri dei datasheet:
   - diodi 1N4148, 1N4007, 1N5408, 1N5819, SS34, LED;
   - Zener BZX55C3V3, 1N4733A, 1N4742A;
@@ -82,6 +92,7 @@ Applicazione desktop in Rust per macOS e Windows.
 | --- | --- |
 | `electron-core` | Modello del circuito, schema, netlist, catalogo, unità, file |
 | `electron-sim` | Motore MNA: DC con Newton-Raphson, transitorio con trapezi ed Eulero; modelli di diodo e Zener, BJT (Ebers-Moll) e Darlington, MOSFET (livello 1), op-amp, regolatori, uscite digitali, driver di gate |
+| `electron-power` | Elettrotecnica: monofase, trifase, rifasamento |
 | `electron-learn` | Schede di teoria in Markdown |
 | `electron-app` | Interfaccia grafica con Iced (eseguibile `electron`) |
 
