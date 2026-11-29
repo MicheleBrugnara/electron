@@ -6,6 +6,7 @@
 
 pub mod catalog;
 pub mod component;
+pub mod export;
 pub mod file;
 pub mod netlist;
 pub mod schematic;

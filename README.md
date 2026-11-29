@@ -10,6 +10,10 @@ Applicazione desktop in Rust per macOS e Windows.
 - **Editor dello schema** su griglia: componenti, fili, rotazione, trascinamento (i fili
   collegati seguono il componente), zoom, **annulla e ripeti** (Cmd/Ctrl+Z,
   Cmd/Ctrl+Shift+Z).
+- **Doppio clic** su un componente: una finestrella con tutti i suoi parametri, con i
+  pulsanti ▲▼ che passano al valore E12 vicino per resistenze, condensatori e induttori.
+- **Selezione a riquadro**: trascina sul vuoto per selezionare più componenti e fili, poi
+  Canc per eliminarli.
 - **Correnti animate** nei fili: i puntini scorrono nel verso della corrente, più veloci
   dove è più forte (pulsante "Correnti").
 - **Punto di lavoro DC** ricalcolato a ogni modifica, con i fili colorati in base alla tensione.
@@ -55,6 +59,11 @@ Applicazione desktop in Rust per macOS e Windows.
   oscillatore con 74HC14, contatore a 2 bit.
 - **Schede di teoria** in italiano per ogni componente.
 - Salvataggio e apertura degli schemi (file `.electron`, testo leggibile).
+- **Distinta materiali** (pulsante "Distinta"): un CSV con quantità, riferimenti, valori,
+  descrizione e footprint, raggruppato per componente, da aprire con Excel o LibreOffice.
+- **Esportazione verso KiCad** (pulsante "KiCad"): una netlist con i footprint reali da
+  importare nell'editor PCB di KiCad (File → Importa → Netlist) per disegnare il circuito
+  stampato. La scheda "Dalla simulazione al PCB" spiega i passaggi.
 
 ## Struttura
 
@@ -95,8 +104,10 @@ Per creare l'app per Mac in locale: `./scripts/bundle-macos.sh`.
 | --- | --- |
 | V / W / P | Seleziona, Filo, Sonda |
 | R | Ruota il componente selezionato (o quello da piazzare) |
+| Doppio clic su un componente | Finestrella dei parametri (Invio o Esc la chiudono) |
+| Trascina sul vuoto | Selezione a riquadro |
 | Canc | Elimina la selezione |
-| Esc | Annulla il filo in corso o torna a Seleziona |
+| Esc | Chiude la finestrella, annulla il filo in corso o la selezione, torna a Seleziona |
 | Tasto destro + trascina | Sposta la vista |
 | Rotella | Zoom |
 | Ctrl/Cmd + S, Ctrl/Cmd + O | Salva, Apri |

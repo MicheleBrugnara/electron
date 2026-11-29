@@ -735,6 +735,22 @@ pub fn timers() -> Vec<Part> {
     ]
 }
 
+/// Tutti i componenti del catalogo.
+pub fn all() -> Vec<Part> {
+    diodes()
+        .into_iter()
+        .chain(bjts())
+        .chain(mosfets())
+        .chain(opamps())
+        .chain(regulators())
+        .chain(logic_outputs())
+        .chain(gate_drivers())
+        .chain(logic_gates())
+        .chain(flip_flops())
+        .chain(timers())
+        .collect()
+}
+
 /// Cerca nel catalogo la sigla di un componente, confrontandone i parametri.
 pub fn code_of(kind: &ComponentKind) -> Option<&'static str> {
     let list = match kind {
