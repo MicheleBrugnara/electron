@@ -52,6 +52,8 @@ pub enum Glyph {
     Motor,
     /// Un interruttore modulare con la leva: le protezioni degli impianti.
     Breaker,
+    /// Un foglio con l'angolo piegato e le righe: gli schemi.
+    Sheet,
 }
 
 /// Il colore di un'icona.
@@ -531,6 +533,24 @@ pub fn draw(frame: &mut Frame, g: Glyph, k: f32, color: Color, width: f32) {
             s(poly(&[(12.0, 1.5), (12.0, 4.0)], false), frame);
             s(poly(&[(12.0, 20.0), (12.0, 22.5)], false), frame);
             s(poly(&[(10.0, 16.5), (14.0, 16.5)], false), frame);
+        }
+        Glyph::Sheet => {
+            s(
+                poly(
+                    &[
+                        (6.0, 3.0),
+                        (14.5, 3.0),
+                        (19.0, 7.5),
+                        (19.0, 21.0),
+                        (6.0, 21.0),
+                    ],
+                    true,
+                ),
+                frame,
+            );
+            s(poly(&[(14.5, 3.0), (14.5, 7.5), (19.0, 7.5)], false), frame);
+            s(poly(&[(9.0, 12.0), (16.0, 12.0)], false), frame);
+            s(poly(&[(9.0, 15.5), (16.0, 15.5)], false), frame);
         }
         Glyph::Info => {
             s(Path::circle(p(12.0, 12.0), 9.0 * k), frame);

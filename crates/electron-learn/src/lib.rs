@@ -190,6 +190,11 @@ pub const SHEETS: &[Sheet] = &[
         body: include_str!("../schede/impianti.md"),
     },
     Sheet {
+        id: "schemi",
+        title: "Schemi e quadri elettrici",
+        body: include_str!("../schede/schemi.md"),
+    },
+    Sheet {
         id: "smith",
         title: "La carta di Smith",
         body: include_str!("../schede/smith.md"),
