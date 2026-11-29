@@ -227,22 +227,47 @@ pub fn flow(blocks: &[Block], area: Rect) -> Vec<Vec<Item>> {
                 };
                 f.need(rh * 2.0);
                 header(&mut f);
+                // Le celle lunghe vanno a capo (al massimo quattro righe): la riga si
+                // allunga quanto la cella più alta.
+                let lh = size * 1.4;
                 for row in rows {
-                    if f.y + rh > area.bottom() {
+                    let cells: Vec<Vec<String>> = row
+                        .iter()
+                        .zip(&cols)
+                        .map(|(cell, cw)| {
+                            let mut lines = font::wrap(Weight::Regular, size, cell, cw - 3.0);
+                            if lines.len() > 4 {
+                                let rest = lines[3..].join(" ");
+                                lines.truncate(3);
+                                lines.push(ellipsize(&rest, Weight::Regular, size, cw - 3.0));
+                            }
+                            lines
+                        })
+                        .collect();
+                    let n = cells.iter().map(Vec::len).max().unwrap_or(1).max(1);
+                    let h = rh.max(n as f32 * lh + (rh - lh));
+                    if f.y + h > area.bottom() {
                         f.new_page();
                         header(&mut f);
                     }
                     let mut cx = x;
-                    for (cell, cw) in row.iter().zip(&cols) {
-                        let t = ellipsize(cell, Weight::Regular, size, cw - 3.0);
-                        f.text(
-                            Text::new(t, Point::new(cx + 1.5, f.y + rh / 2.0), size)
-                                .color(INK)
-                                .align(AlignX::Left, AlignY::Center),
-                        );
+                    for (lines, cw) in cells.iter().zip(&cols) {
+                        for (k, line) in lines.iter().enumerate() {
+                            let t = ellipsize(line, Weight::Regular, size, cw - 3.0);
+                            let cy = if n == 1 {
+                                f.y + rh / 2.0
+                            } else {
+                                f.y + (rh - lh) / 2.0 + lh * (k as f32 + 0.5)
+                            };
+                            f.text(
+                                Text::new(t, Point::new(cx + 1.5, cy), size)
+                                    .color(INK)
+                                    .align(AlignX::Left, AlignY::Center),
+                            );
+                        }
                         cx += cw;
                     }
-                    f.y += rh;
+                    f.y += h;
                     f.line(
                         Point::new(x, f.y),
                         Point::new(x + w, f.y),

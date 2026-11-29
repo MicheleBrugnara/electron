@@ -186,6 +186,8 @@ fn to_choice(d: &Device) -> Choice {
 #[derive(Debug, Clone)]
 pub enum Msg {
     Example(Example),
+    /// Un quadro già fatto, da un progetto dell'area industria e FV.
+    Load(Box<Board>),
     ThreePhase(bool),
     System(Sys),
     Icc(String),
@@ -281,7 +283,12 @@ pub fn example(n: usize) -> Msg {
 
 impl InstallState {
     fn load(&mut self, n: usize) {
-        self.board = examples()[n].1.clone();
+        self.set_board(examples()[n].1.clone());
+    }
+
+    /// Mette nel foglio un quadro arrivato da fuori (per esempio da un progetto tipo).
+    fn set_board(&mut self, board: Board) {
+        self.board = board;
         self.selected = 0;
         self.sheet = 0;
         self.note = None;
@@ -326,6 +333,10 @@ impl InstallState {
         match msg {
             Msg::Example(e) => {
                 self.load(e.0);
+                return Task::none();
+            }
+            Msg::Load(b) => {
+                self.set_board(*b);
                 return Task::none();
             }
             Msg::ExportPdf => {

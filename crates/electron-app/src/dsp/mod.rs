@@ -4,7 +4,7 @@
 //!
 //! I calcoli sono nel crate `electron-dsp`.
 
-mod chart;
+pub(crate) mod chart;
 mod convview;
 mod fftview;
 mod filters;
