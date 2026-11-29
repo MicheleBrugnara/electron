@@ -1,11 +1,14 @@
-//! L'area di elettrotecnica: monofase e trifase con i fasori, potenze e rifasamento.
+//! L'area di elettrotecnica: monofase e trifase con i fasori, potenze e rifasamento,
+//! trasformatore e motori.
 //!
 //! I calcoli sono nel crate `electron-power`; qui ci sono lo stato dei campi, i messaggi
 //! e le viste dei pannelli, con la stessa disposizione dell'area RF.
 
+mod motor;
 mod phasor;
 mod single;
 mod three;
+mod transformer;
 
 pub use three::EXAMPLES as THREE_PHASE_EXAMPLES;
 
@@ -15,7 +18,7 @@ use iced::{Alignment, Element, Length};
 use electron_power::{power_factor, Complex};
 
 use crate::rf::{number, segmented, thin};
-use crate::{icons, theme, Message};
+use crate::{theme, Message};
 
 /// Lo strumento dell'area di elettrotecnica.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -23,6 +26,8 @@ pub enum PowerTool {
     #[default]
     Single,
     Three,
+    Transformer,
+    Motor,
 }
 
 #[derive(Debug, Clone)]
@@ -30,6 +35,8 @@ pub enum Msg {
     Tool(PowerTool),
     Single(single::Msg),
     Three(three::Msg),
+    Transformer(transformer::Msg),
+    Motor(motor::Msg),
 }
 
 /// Messaggi per le schermate: il rifasamento acceso e un esempio trifase.
@@ -39,6 +46,22 @@ pub fn correct_single(on: bool) -> Msg {
 
 pub fn correct_three(on: bool) -> Msg {
     Msg::Three(three::Msg::Correct(on))
+}
+
+/// Un motore di esempio (per le schermate), e l'avviamento: 0 diretto, 1 stella-triangolo,
+/// 2 inverter.
+pub fn motor_example(n: usize) -> Msg {
+    Msg::Motor(motor::Msg::Preset(motor::PRESETS[n % motor::PRESETS.len()]))
+}
+
+pub fn motor_start(n: usize) -> Msg {
+    Msg::Motor(motor::Msg::Start(
+        [
+            motor::Start::Direct,
+            motor::Start::StarDelta,
+            motor::Start::Inverter,
+        ][n % 3],
+    ))
 }
 
 pub fn three_example(n: usize) -> Msg {
@@ -52,6 +75,8 @@ pub struct PowerState {
     tool: PowerTool,
     single: single::SingleState,
     three: three::ThreeState,
+    transformer: transformer::TransformerState,
+    motor: motor::MotorState,
 }
 
 impl PowerState {
@@ -60,6 +85,8 @@ impl PowerState {
             Msg::Tool(t) => self.tool = t,
             Msg::Single(m) => self.single.update(m),
             Msg::Three(m) => self.three.update(m),
+            Msg::Transformer(m) => self.transformer.update(m),
+            Msg::Motor(m) => self.motor.update(m),
         }
     }
 
@@ -69,37 +96,27 @@ impl PowerState {
 
     /// Il pannello di sinistra: la scelta dello strumento e i suoi campi.
     pub fn view_left(&self) -> Element<'_, Message> {
-        let tab = |label: &'static str, glyph, t: PowerTool| -> Element<'static, Message> {
+        // Quattro strumenti in 330 px: solo il nome, senza icona.
+        let tab = |label: &'static str, t: PowerTool| -> Element<'static, Message> {
             let active = self.tool == t;
-            button(
-                row![
-                    icons::icon(
-                        glyph,
-                        14.0,
-                        if active {
-                            icons::Tone::Accent
-                        } else {
-                            icons::Tone::Normal
-                        }
-                    ),
-                    text(label).size(theme::TEXT_SM).font(theme::SANS_MEDIUM)
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .width(Length::Shrink)
-            .padding([5, 7])
-            .style(theme::tab(active))
-            .on_press(Message::Power(Msg::Tool(t)))
-            .into()
+            button(text(label).size(theme::TEXT_SM).font(theme::SANS_MEDIUM))
+                .width(Length::Shrink)
+                .padding([5, 6])
+                .style(theme::tab(active))
+                .on_press(Message::Power(Msg::Tool(t)))
+                .into()
         };
         let tabs = segmented(vec![
-            tab("Monofase", icons::Glyph::Sine, PowerTool::Single),
-            tab("Trifase", icons::Glyph::ThreePhase, PowerTool::Three),
+            tab("Monofase", PowerTool::Single),
+            tab("Trifase", PowerTool::Three),
+            tab("Trasformatore", PowerTool::Transformer),
+            tab("Motori", PowerTool::Motor),
         ]);
         let body = match self.tool {
             PowerTool::Single => self.single.view_left(),
             PowerTool::Three => self.three.view_left(),
+            PowerTool::Transformer => self.transformer.view_left(),
+            PowerTool::Motor => self.motor.view_left(),
         };
         container(
             column![
@@ -128,6 +145,8 @@ impl PowerState {
         match self.tool {
             PowerTool::Single => self.single.view_center(),
             PowerTool::Three => self.three.view_center(),
+            PowerTool::Transformer => self.transformer.view_center(),
+            PowerTool::Motor => self.motor.view_center(),
         }
     }
 
@@ -135,6 +154,8 @@ impl PowerState {
         match self.tool {
             PowerTool::Single => self.single.view_results(),
             PowerTool::Three => self.three.view_results(),
+            PowerTool::Transformer => self.transformer.view_results(),
+            PowerTool::Motor => self.motor.view_results(),
         }
     }
 }

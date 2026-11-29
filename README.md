@@ -52,7 +52,16 @@ Applicazione desktop in Rust per macOS e Windows.
     l'avviso di sovratensione, inserzione Aron;
   - **rifasamento** monofase e trifase: capacità ideale, condensatori in commercio
     (µF a 450 V~, kvar a 400 V) e confronto prima e dopo;
-  - schede di teoria su fasori, potenze, rifasamento e sistemi trifase.
+  - **trasformatore**: circuito equivalente dalle prove a vuoto e in corto circuito,
+    diagramma di Kapp, caduta di tensione (esatta e con Kapp), perdite, rendimento al
+    variare del carico, corrente di corto; esempi dal trasformatore da quadro a quelli di
+    cabina MT/BT;
+  - **motori**: asincrono trifase dal circuito di Steinmetz (curva coppia-velocità,
+    corrente, rendimento e cos φ, avviamento diretto, stella-triangolo o con inverter,
+    carico a coppia costante o quadratica e punto di lavoro) e motore in continua a
+    magneti permanenti;
+  - schede di teoria su fasori, potenze, rifasamento, sistemi trifase, trasformatore e
+    motori.
 - **Componenti reali** dal catalogo, con i parametri dei datasheet:
   - diodi 1N4148, 1N4007, 1N5408, 1N5819, SS34, LED;
   - Zener BZX55C3V3, 1N4733A, 1N4742A;
@@ -92,7 +101,7 @@ Applicazione desktop in Rust per macOS e Windows.
 | --- | --- |
 | `electron-core` | Modello del circuito, schema, netlist, catalogo, unità, file |
 | `electron-sim` | Motore MNA: DC con Newton-Raphson, transitorio con trapezi ed Eulero; modelli di diodo e Zener, BJT (Ebers-Moll) e Darlington, MOSFET (livello 1), op-amp, regolatori, uscite digitali, driver di gate |
-| `electron-power` | Elettrotecnica: monofase, trifase, rifasamento |
+| `electron-power` | Elettrotecnica: monofase, trifase, rifasamento, trasformatore, motori |
 | `electron-learn` | Schede di teoria in Markdown |
 | `electron-app` | Interfaccia grafica con Iced (eseguibile `electron`) |
 

@@ -9,11 +9,17 @@
 //! - [`three`]: sistema trifase simmetrico su carichi a stella (con o senza neutro) o a
 //!   triangolo, anche squilibrati, con lo spostamento del centro stella e l'inserzione
 //!   Aron;
-//! - [`correction`]: rifasamento, con la capacità che serve e i condensatori in commercio.
+//! - [`correction`]: rifasamento, con la capacità che serve e i condensatori in commercio;
+//! - [`transformer`]: circuito equivalente dalle prove a vuoto e in corto, caduta di
+//!   tensione, perdite e rendimento;
+//! - [`motor`]: motore asincrono (Steinmetz) e in corrente continua, con le curve
+//!   coppia-velocità e il punto di lavoro con un carico.
 
 pub mod correction;
+pub mod motor;
 pub mod single;
 pub mod three;
+pub mod transformer;
 
 pub use electron_rf::Complex;
 

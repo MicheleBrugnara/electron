@@ -556,7 +556,7 @@ impl ThreeState {
             chart.header = "Correnti di linea istantanee".into();
         }
         let toolbar = row![
-            icons::icon(icons::Glyph::Sine, 16.0, icons::Tone::Accent),
+            icons::icon(icons::Glyph::ThreePhase, 16.0, icons::Tone::Accent),
             text("Diagramma dei fasori")
                 .size(theme::TEXT_MD)
                 .font(theme::SANS_SEMIBOLD),
