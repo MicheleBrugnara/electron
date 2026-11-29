@@ -118,6 +118,12 @@ Applicazione desktop in Rust per macOS e Windows.
   - **convoluzione**: la risposta all'impulso ribaltata che scorre sull'ingresso,
     passo per passo, con il prodotto e l'uscita che si costruisce; correlazione per
     ritrovare un codice di Barker nel rumore, un'eco o un periodo;
+  - **il tuo segnale**: apre file WAV (PCM 8/16/24/32 bit o virgola mobile, mono o
+    stereo) e CSV (separatore e virgola decimale riconosciuti, colonna del tempo
+    facoltativa), oppure prende le tracce dell'oscilloscopio dopo un transitorio
+    (pulsante "Analizza in Segnali"); forma d'onda, spettro medio, righe principali,
+    spettrogramma; applica il filtro progettato nella scheda Filtri e salva il risultato
+    in WAV o CSV;
   - schede di teoria sui filtri digitali, sulla trasformata Z, sull'analisi spettrale,
     sulle wavelet, sul campionamento e sulla convoluzione.
 - **Componenti reali** dal catalogo, con i parametri dei datasheet:
@@ -162,7 +168,7 @@ Applicazione desktop in Rust per macOS e Windows.
 | `electron-power` | Elettrotecnica e impianti: monofase, trifase, rifasamento, trasformatore, motori, protezioni, cavi |
 | `electron-plc` | PLC: ladder IEC 61131-3, simulazione del ciclo di scansione, esercizi, disegno e PDF |
 | `electron-install` | Schemi degli impianti: quadro, circuiti, verifiche, unifilare, multifilare e fronte quadro a fogli, PDF |
-| `electron-dsp` | Segnali: finestre, FIR (finestre, Parks-McClellan), IIR (prototipi analogici e bilineare), biquad, codice C, FFT (anche Bluestein), spettro, STFT, wavelet (DWT, CWT, pulizia), campionamento e quantizzazione, convoluzione e correlazione, generatore di segnali |
+| `electron-dsp` | Segnali: finestre, FIR (finestre, Parks-McClellan), IIR (prototipi analogici e bilineare), biquad, codice C, FFT (anche Bluestein), spettro, STFT, wavelet (DWT, CWT, pulizia), campionamento e quantizzazione, convoluzione e correlazione, lettura e scrittura WAV e CSV, generatore di segnali |
 | `electron-learn` | Schede di teoria in Markdown |
 | `electron-app` | Interfaccia grafica con Iced (eseguibile `electron`) |
 
