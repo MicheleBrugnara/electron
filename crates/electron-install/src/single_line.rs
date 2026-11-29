@@ -41,7 +41,7 @@ const ROWS: [&str; 11] = [
 ];
 
 /// Numero con la virgola decimale.
-fn num(v: f64, d: usize) -> String {
+pub(crate) fn num(v: f64, d: usize) -> String {
     format!("{v:.d$}").replace('.', ",")
 }
 
@@ -78,7 +78,7 @@ pub fn cable_text(c: &Circuit) -> String {
     format!("{cores}G{} {kind}", section_text(c.section))
 }
 
-fn poles(three_phase: bool) -> &'static str {
+pub(crate) fn poles(three_phase: bool) -> &'static str {
     if three_phase {
         "4P"
     } else {
@@ -86,7 +86,7 @@ fn poles(three_phase: bool) -> &'static str {
     }
 }
 
-fn short(s: &str, n: usize) -> String {
+pub(crate) fn short(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.to_string()
     } else {
@@ -101,7 +101,7 @@ fn short(s: &str, n: usize) -> String {
 /// Interruttore automatico (07-13-05): contatto con la croce sul fisso. Alto 22 mm
 /// a partire da `y`; restituisce il punto medio della lama, per il comando del
 /// differenziale.
-fn breaker(d: &mut Drawing, x: f64, y: f64, dev: &Device) -> Pt {
+pub(crate) fn breaker(d: &mut Drawing, x: f64, y: f64, dev: &Device) -> Pt {
     let pen = Pen::Thick;
     match dev {
         Device::Breaker { .. } => {
@@ -147,7 +147,7 @@ fn ticks(d: &mut Drawing, x: f64, y: f64, n: usize) {
 }
 
 /// Il simbolo dell'utenza con il terminale in alto in (`x`, `y`).
-fn load(d: &mut Drawing, x: f64, y: f64, kind: LoadKind, three_phase: bool) {
+pub(crate) fn load(d: &mut Drawing, x: f64, y: f64, kind: LoadKind, three_phase: bool) {
     let pen = Pen::Thick;
     match kind {
         LoadKind::Lights => {
@@ -207,7 +207,7 @@ fn load(d: &mut Drawing, x: f64, y: f64, kind: LoadKind, three_phase: bool) {
 
 // ---- Fogli ----
 
-fn supply_text(board: &Board) -> String {
+pub(crate) fn supply_text(board: &Board) -> String {
     format!(
         "{} · sistema {} · Icc presunta {} kA",
         if board.supply.three_phase {

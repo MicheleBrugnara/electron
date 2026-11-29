@@ -6,7 +6,7 @@ use electron_doc as doc;
 
 use crate::board::Board;
 use crate::drawing::{Anchor, Drawing, Item, Pen, Pt};
-use crate::single_line;
+use crate::{front, multi_line, single_line};
 
 /// L'inchiostro e il colore delle verifiche non superate.
 pub const INK: doc::Color = doc::Color::rgb(0.08, 0.09, 0.11);
@@ -115,15 +115,72 @@ pub fn title_block(board: &Board, tb: &TitleBlock) -> TitleBlock {
     t
 }
 
+/// I tipi di foglio della documentazione del quadro.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    SingleLine,
+    MultiLine,
+    Front,
+}
+
+impl View {
+    pub const ALL: [View; 3] = [View::SingleLine, View::MultiLine, View::Front];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            View::SingleLine => "Unifilare",
+            View::MultiLine => "Multifilare",
+            View::Front => "Fronte quadro",
+        }
+    }
+
+    fn subtitle(&self) -> &'static str {
+        match self {
+            View::SingleLine => "Schema unifilare del quadro",
+            View::MultiLine => "Schema multifilare del quadro",
+            View::Front => "Fronte quadro e disposizione moduli",
+        }
+    }
+}
+
+/// Tutti i fogli, in ordine: unifilari, multifilari, fronte quadro.
+pub fn drawings(board: &Board) -> Vec<(View, Drawing)> {
+    let mut out: Vec<(View, Drawing)> = single_line::sheets(board)
+        .into_iter()
+        .map(|d| (View::SingleLine, d))
+        .collect();
+    out.extend(
+        multi_line::sheets(board)
+            .into_iter()
+            .map(|d| (View::MultiLine, d)),
+    );
+    out.push((View::Front, front::sheet(board)));
+    out
+}
+
+/// Il foglio che mostra un circuito nella vista scelta.
+pub fn locate(sheets: &[(View, Drawing)], view: View, circuit: usize) -> Option<usize> {
+    sheets
+        .iter()
+        .position(|(v, d)| *v == view && d.hotspots.iter().any(|h| h.id == circuit))
+        .or_else(|| sheets.iter().position(|(v, _)| *v == view))
+}
+
 /// I fogli completi: schema, cornice e cartiglio.
 pub fn pages(board: &Board, tb: &TitleBlock) -> Vec<doc::Drawing> {
-    let tb = title_block(board, tb);
-    let sheets = single_line::sheets(board);
+    let base = title_block(board, tb);
+    let sheets = drawings(board);
     let n = sheets.len();
     sheets
         .iter()
         .enumerate()
-        .map(|(i, d)| doc::sheet::page(items(d), &tb, tb.paper, tb.orientation, i + 1, n))
+        .map(|(i, (v, d))| {
+            let mut t = base.clone();
+            if tb.subtitle.trim().is_empty() {
+                t.subtitle = v.subtitle().into();
+            }
+            doc::sheet::page(items(d), &t, t.paper, t.orientation, i + 1, n)
+        })
         .collect()
 }
 
@@ -161,7 +218,7 @@ mod tests {
         let l = doc::sheet::layout(Paper::A3, Orientation::Landscape);
         let t = l.title;
         for (_, b) in examples() {
-            for d in single_line::sheets(&b) {
+            for (_, d) in drawings(&b) {
                 for it in &d.items {
                     let q = match it {
                         Item::Line { a, .. } => *a,
@@ -185,7 +242,8 @@ mod tests {
         let c = b.circuits[0].clone();
         b.circuits = vec![c; 12];
         let pages = pages(&b, &TitleBlock::default());
-        assert_eq!(pages.len(), 2);
+        // 2 unifilari, 2 multifilari, 1 fronte quadro.
+        assert_eq!(pages.len(), 5);
         let bytes = pdf(&b, &TitleBlock::default());
         assert!(bytes.starts_with(b"%PDF"));
         assert!(bytes.len() > 10_000);

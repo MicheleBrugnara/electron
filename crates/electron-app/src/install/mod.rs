@@ -16,8 +16,8 @@ use electron_core::titleblock::TitleBlock;
 use electron_doc as doc;
 use electron_install::board::{examples, Board, Circuit, LoadKind, Rcd, RcdClass, System};
 use electron_install::drawing::Drawing;
-use electron_install::pdf;
-use electron_install::single_line::{self, cable_text, device_text};
+use electron_install::pdf::{self, View};
+use electron_install::single_line::{cable_text, device_text};
 use electron_power::cable::{Insulation, Method, DROP_LIMIT_PCT, SECTIONS};
 use electron_power::protection::{Curve, Device, RcdKind};
 
@@ -200,6 +200,7 @@ pub enum Msg {
     DesignAll,
     Design,
     Sheet(usize),
+    View(View),
     Name(String),
     Kind(Load),
     P(String),
@@ -238,7 +239,8 @@ pub struct InstallState {
     sheet: usize,
     buf: Buffers,
     note: Option<String>,
-    sheets: Vec<Drawing>,
+    sheets: Vec<(View, Drawing)>,
+    view: View,
     /// I fogli completi (cornice e cartiglio), come escono nel PDF.
     pages: Vec<doc::Drawing>,
     tb: TitleBlock,
@@ -255,6 +257,7 @@ impl Default for InstallState {
             buf: Buffers::default(),
             note: None,
             sheets: Vec::new(),
+            view: View::SingleLine,
             pages: Vec::new(),
             tb: TitleBlock {
                 date: crate::export::dialog::today(),
@@ -299,9 +302,20 @@ impl InstallState {
     }
 
     fn redraw(&mut self) {
-        self.sheets = single_line::sheets(&self.board);
+        self.sheets = pdf::drawings(&self.board);
         self.pages = pdf::pages(&self.board, &self.tb);
         self.sheet = self.sheet.min(self.sheets.len().saturating_sub(1));
+        // Un circuito in più o in meno sposta i fogli: si resta sulla stessa vista.
+        if self.sheets.get(self.sheet).map(|s| s.0) != Some(self.view) {
+            self.follow();
+        }
+    }
+
+    /// Porta il foglio sulla vista corrente che mostra il circuito scelto.
+    fn follow(&mut self) {
+        if let Some(n) = pdf::locate(&self.sheets, self.view, self.selected) {
+            self.sheet = n;
+        }
     }
 
     fn circuit(&mut self) -> Option<&mut Circuit> {
@@ -383,13 +397,19 @@ impl InstallState {
             Msg::Select(i) => {
                 if i < self.board.circuits.len() {
                     self.selected = i;
-                    self.sheet = i / single_line::PER_SHEET;
+                    self.follow();
                     self.fill_circuit();
                 }
                 return Task::none();
             }
             Msg::Sheet(n) => {
                 self.sheet = n.min(self.sheets.len().saturating_sub(1));
+                self.view = self.sheets[self.sheet].0;
+                return Task::none();
+            }
+            Msg::View(v) => {
+                self.view = v;
+                self.follow();
                 return Task::none();
             }
             Msg::Add => {
@@ -413,8 +433,9 @@ impl InstallState {
                 c.design();
                 self.board.circuits.push(c);
                 self.selected = n - 1;
-                self.sheet = self.selected / single_line::PER_SHEET;
                 self.fill_circuit();
+                self.redraw();
+                self.follow();
             }
             Msg::Remove => {
                 if self.board.circuits.len() > 1 {
@@ -806,9 +827,31 @@ impl InstallState {
         };
         let toolbar = row![
             icons::icon(icons::Glyph::Sheet, 16.0, icons::Tone::Accent),
-            text("Schema unifilare")
-                .size(theme::TEXT_MD)
-                .font(theme::SANS_SEMIBOLD),
+            container(
+                iced::widget::Row::from_vec(
+                    View::ALL
+                        .iter()
+                        .map(|v| {
+                            button(
+                                text(v.label())
+                                    .size(theme::TEXT_SM)
+                                    .font(theme::SANS_MEDIUM),
+                            )
+                            .padding([4, 10])
+                            .style(theme::tab(self.view == *v))
+                            .on_press(m(Msg::View(*v)))
+                            .into()
+                        })
+                        .collect(),
+                )
+                .spacing(2),
+            )
+            .padding(3)
+            .style(|th: &iced::Theme| {
+                container::Style::default()
+                    .background(theme::tokens(th).chrome)
+                    .border(iced::border::rounded(theme::RADIUS_MD + 2.0))
+            }),
             space::horizontal(),
             nav("‹", self.sheet.checked_sub(1)),
             text(format!("Foglio {}/{}", self.sheet + 1, total))
@@ -835,7 +878,7 @@ impl InstallState {
         .align_y(Alignment::Center);
         let body: Element<'_, Message> =
             match (self.pages.get(self.sheet), self.sheets.get(self.sheet)) {
-                (Some(page), Some(d)) => canvas(sheet::SheetView {
+                (Some(page), Some((_, d))) => canvas(sheet::SheetView {
                     page,
                     hotspots: &d.hotspots,
                     selected: Some(self.selected),

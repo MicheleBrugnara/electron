@@ -686,13 +686,18 @@ impl App {
         // ELECTRON_AREA=impianti apre gli impianti; ELECTRON_IMPIANTI=n sceglie lo strumento
         // (0 protezioni, 1 linee, 2 differenziale), ELECTRON_IMPIANTI_ESEMPIO=n l'esempio.
         // ELECTRON_AREA=schemi apre lo schema del quadro; ELECTRON_SCHEMA_ESEMPIO=n sceglie
-        // il quadro e ELECTRON_SCHEMA_CIRCUITO=n il circuito.
+        // il quadro, ELECTRON_SCHEMA_CIRCUITO=n il circuito e ELECTRON_SCHEMA_VISTA=0|1|2
+        // la vista (unifilare, multifilare, fronte quadro).
         if area == "schemi" {
             app.workspace = Workspace::Install;
             app.overlay = None;
             let n = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok());
             if let Some(e) = n("ELECTRON_SCHEMA_ESEMPIO") {
                 let _ = app.install.update(install::example(e));
+            }
+            if let Some(v) = n("ELECTRON_SCHEMA_VISTA") {
+                let v = electron_install::pdf::View::ALL[v % 3];
+                let _ = app.install.update(install::Msg::View(v));
             }
             if let Some(c) = n("ELECTRON_SCHEMA_CIRCUITO") {
                 let _ = app.install.update(install::Msg::Select(c));

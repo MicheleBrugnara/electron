@@ -8,6 +8,8 @@
 
 pub mod board;
 pub mod drawing;
+pub mod front;
+pub mod multi_line;
 pub mod pdf;
 pub mod single_line;
 

@@ -13,8 +13,8 @@ use electron_install::drawing::{Hotspot, Pt};
 use crate::{theme, Message};
 
 const PAPER: Color = Color::WHITE;
-const HILITE: Color = Color::from_rgba(0.15, 0.39, 0.92, 0.08);
-const HOVER: Color = Color::from_rgba(0.15, 0.39, 0.92, 0.04);
+const HILITE: Color = Color::from_rgba(0.15, 0.39, 0.92, 0.14);
+const HOVER: Color = Color::from_rgba(0.15, 0.39, 0.92, 0.06);
 
 pub struct SheetView<'a> {
     /// Il foglio completo, con cornice e cartiglio.
