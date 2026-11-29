@@ -4,6 +4,7 @@ description = "PLC di ElectrON: programmi ladder (IEC 61131-3), simulazione del 
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

@@ -213,3 +213,16 @@ Per creare l'app per Mac in locale: `./scripts/bundle-macos.sh`.
 | I | Correnti animate sì/no |
 | Spazio | Apre o chiude l'interruttore selezionato |
 | F1 o ? | Elenco delle scorciatoie |
+
+## Licenza
+
+ElectrON è distribuito con doppia licenza, a scelta di chi lo usa:
+
+- MIT ([LICENSE-MIT](LICENSE-MIT))
+- Apache 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+
+I caratteri Inter e JetBrains Mono in `assets/fonts` hanno la loro licenza (SIL Open Font
+License), nei file `LICENSE-Inter.txt` e `LICENSE-JetBrainsMono.txt`.
+
+A meno che tu non dica esplicitamente il contrario, ogni contributo che proponi per
+l'inclusione in ElectrON è concesso con la stessa doppia licenza, senza termini aggiuntivi.
