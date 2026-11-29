@@ -195,6 +195,11 @@ pub const SHEETS: &[Sheet] = &[
         body: include_str!("../schede/schemi.md"),
     },
     Sheet {
+        id: "plc",
+        title: "Il PLC e il linguaggio a contatti",
+        body: include_str!("../schede/plc.md"),
+    },
+    Sheet {
         id: "smith",
         title: "La carta di Smith",
         body: include_str!("../schede/smith.md"),

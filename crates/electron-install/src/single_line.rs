@@ -15,17 +15,17 @@ pub const A3: (f64, f64) = (420.0, 297.0);
 /// Circuiti per foglio.
 pub const PER_SHEET: usize = 10;
 
-/// Cornice: margine di 20 mm a sinistra (per la rilegatura) e 10 mm sugli altri lati.
-const FRAME: (f64, f64, f64, f64) = (20.0, 10.0, 410.0, 287.0);
-/// Il cartiglio, 180 × 40 mm in basso a destra (ISO 7200).
-const TITLE: (f64, f64) = (230.0, 247.0);
+/// Il riquadro utile dentro la cornice con le zone di riferimento (electron-doc::sheet per
+/// A3 orizzontale): lo schema sta qui dentro, il cartiglio occupa l'angolo in basso a
+/// destra da x = 225 mm e y = 242 mm.
+pub const FRAME: (f64, f64, f64, f64) = (25.0, 15.0, 405.0, 282.0);
 
 const MAIN_X: f64 = 50.0;
 const FIRST_X: f64 = 95.0;
 const PITCH: f64 = 30.0;
 const BUS_Y: f64 = 92.0;
 const TABLE_Y: f64 = 170.0;
-const ROW_H: f64 = 6.5;
+const ROW_H: f64 = 6.3;
 const ROWS: [&str; 11] = [
     "Circuito",
     "Utenza",
@@ -41,7 +41,7 @@ const ROWS: [&str; 11] = [
 ];
 
 /// Numero con la virgola decimale.
-fn num(v: f64, d: usize) -> String {
+pub(crate) fn num(v: f64, d: usize) -> String {
     format!("{v:.d$}").replace('.', ",")
 }
 
@@ -78,7 +78,7 @@ pub fn cable_text(c: &Circuit) -> String {
     format!("{cores}G{} {kind}", section_text(c.section))
 }
 
-fn poles(three_phase: bool) -> &'static str {
+pub(crate) fn poles(three_phase: bool) -> &'static str {
     if three_phase {
         "4P"
     } else {
@@ -86,7 +86,7 @@ fn poles(three_phase: bool) -> &'static str {
     }
 }
 
-fn short(s: &str, n: usize) -> String {
+pub(crate) fn short(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.to_string()
     } else {
@@ -101,7 +101,7 @@ fn short(s: &str, n: usize) -> String {
 /// Interruttore automatico (07-13-05): contatto con la croce sul fisso. Alto 22 mm
 /// a partire da `y`; restituisce il punto medio della lama, per il comando del
 /// differenziale.
-fn breaker(d: &mut Drawing, x: f64, y: f64, dev: &Device) -> Pt {
+pub(crate) fn breaker(d: &mut Drawing, x: f64, y: f64, dev: &Device) -> Pt {
     let pen = Pen::Thick;
     match dev {
         Device::Breaker { .. } => {
@@ -147,7 +147,7 @@ fn ticks(d: &mut Drawing, x: f64, y: f64, n: usize) {
 }
 
 /// Il simbolo dell'utenza con il terminale in alto in (`x`, `y`).
-fn load(d: &mut Drawing, x: f64, y: f64, kind: LoadKind, three_phase: bool) {
+pub(crate) fn load(d: &mut Drawing, x: f64, y: f64, kind: LoadKind, three_phase: bool) {
     let pen = Pen::Thick;
     match kind {
         LoadKind::Lights => {
@@ -207,54 +207,7 @@ fn load(d: &mut Drawing, x: f64, y: f64, kind: LoadKind, three_phase: bool) {
 
 // ---- Fogli ----
 
-fn frame(d: &mut Drawing, board: &Board, sheet: usize, total: usize) {
-    let (x0, y0, x1, y1) = FRAME;
-    d.rect(pt(x0, y0), pt(x1, y1), Pen::Thick);
-    // Cartiglio semplice: titolo, contenuto, foglio. L'esportazione in PDF lo sostituirà
-    // con quello completo del progetto.
-    let (tx, ty) = TITLE;
-    d.rect(pt(tx, ty), pt(x1, y1), Pen::Thick);
-    d.line(pt(tx, ty + 16.0), pt(x1, ty + 16.0), Pen::Thin);
-    d.line(pt(tx, ty + 28.0), pt(x1, ty + 28.0), Pen::Thin);
-    d.line(pt(tx + 130.0, ty + 16.0), pt(tx + 130.0, y1), Pen::Thin);
-    d.text(pt(tx + 2.0, ty + 3.5), "Titolo", 2.0, Anchor::Left);
-    d.bold(
-        pt(tx + 2.0, ty + 10.0),
-        short(&board.name, 40),
-        5.0,
-        Anchor::Left,
-    );
-    d.text(pt(tx + 2.0, ty + 19.0), "Contenuto", 2.0, Anchor::Left);
-    d.text(
-        pt(tx + 2.0, ty + 24.0),
-        "Schema unifilare del quadro",
-        3.0,
-        Anchor::Left,
-    );
-    d.text(pt(tx + 132.0, ty + 19.0), "Foglio", 2.0, Anchor::Left);
-    d.bold(
-        pt(tx + 132.0, ty + 24.0),
-        format!("{sheet} di {total}"),
-        3.5,
-        Anchor::Left,
-    );
-    d.text(pt(tx + 2.0, ty + 31.0), "Norme", 2.0, Anchor::Left);
-    d.text(
-        pt(tx + 2.0, ty + 36.0),
-        "CEI 64-8 · simboli IEC 60617",
-        2.5,
-        Anchor::Left,
-    );
-    d.text(
-        pt(tx + 132.0, ty + 31.0),
-        "Disegnato con",
-        2.0,
-        Anchor::Left,
-    );
-    d.bold(pt(tx + 132.0, ty + 36.0), "ElectrON", 3.0, Anchor::Left);
-}
-
-fn supply_text(board: &Board) -> String {
+pub(crate) fn supply_text(board: &Board) -> String {
     format!(
         "{} · sistema {} · Icc presunta {} kA",
         if board.supply.three_phase {
@@ -278,7 +231,6 @@ pub fn sheets(board: &Board) -> Vec<Drawing> {
     let mut out = Vec::new();
     for s in 0..total {
         let mut d = Drawing::new(A3.0, A3.1);
-        frame(&mut d, board, s + 1, total);
         let first = s * PER_SHEET;
         let last = (first + PER_SHEET).min(n);
         let cols = last - first;
@@ -291,14 +243,14 @@ pub fn sheets(board: &Board) -> Vec<Drawing> {
 
         if s == 0 {
             // Fornitura e generale.
-            d.bold(pt(28.0, 18.0), "Fornitura", 3.0, Anchor::Left);
-            d.text(pt(28.0, 23.5), supply_text(board), 2.5, Anchor::Left);
-            d.line(pt(MAIN_X, 28.0), pt(MAIN_X, 36.0), Pen::Thick);
+            d.bold(pt(29.0, 21.0), "Fornitura", 3.0, Anchor::Left);
+            d.text(pt(29.0, 26.5), supply_text(board), 2.5, Anchor::Left);
+            d.line(pt(MAIN_X, 31.0), pt(MAIN_X, 39.0), Pen::Thick);
             d.poly(
                 &[
-                    pt(MAIN_X - 1.5, 30.0),
-                    pt(MAIN_X, 28.0),
-                    pt(MAIN_X + 1.5, 30.0),
+                    pt(MAIN_X - 1.5, 33.0),
+                    pt(MAIN_X, 31.0),
+                    pt(MAIN_X + 1.5, 33.0),
                 ],
                 false,
                 Pen::Thick,
@@ -306,13 +258,13 @@ pub fn sheets(board: &Board) -> Vec<Drawing> {
             ticks(
                 &mut d,
                 MAIN_X,
-                32.0,
+                35.5,
                 if board.supply.three_phase { 4 } else { 2 },
             );
-            let blade = breaker(&mut d, MAIN_X, 36.0, &board.main);
-            d.bold(pt(MAIN_X + 4.0, 44.0), "Generale", 2.5, Anchor::Left);
+            let blade = breaker(&mut d, MAIN_X, 39.0, &board.main);
+            d.bold(pt(MAIN_X + 4.0, 47.0), "Generale", 2.5, Anchor::Left);
             d.text(
-                pt(MAIN_X + 4.0, 48.5),
+                pt(MAIN_X + 4.0, 51.5),
                 format!(
                     "{} {} · Icu {} kA",
                     device_text(&board.main),
@@ -324,7 +276,7 @@ pub fn sheets(board: &Board) -> Vec<Drawing> {
             );
             if !report.main_ok || !report.icu_ok {
                 d.warn_text(
-                    pt(MAIN_X + 4.0, 53.0),
+                    pt(MAIN_X + 4.0, 56.0),
                     if !report.main_ok {
                         "taglia insufficiente"
                     } else {
@@ -334,7 +286,7 @@ pub fn sheets(board: &Board) -> Vec<Drawing> {
                     Anchor::Left,
                 );
             }
-            let mut y = 58.0;
+            let mut y = 61.0;
             if let Some(r) = &board.main_rcd {
                 rcd(&mut d, MAIN_X, y, blade, r);
                 y += 12.0;
@@ -492,7 +444,7 @@ pub fn sheets(board: &Board) -> Vec<Drawing> {
 
         // Il riepilogo in alto a destra.
         let x = FRAME.2 - 4.0;
-        let mut y = 18.0;
+        let mut y = 21.0;
         let mut line = |d: &mut Drawing, s: String, warn: bool| {
             if warn {
                 d.warn_text(pt(x, y), s, 2.5, Anchor::Right);

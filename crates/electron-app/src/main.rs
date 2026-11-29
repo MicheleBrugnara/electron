@@ -12,6 +12,7 @@ mod icons;
 mod install;
 mod parts;
 mod plant;
+mod plc;
 mod plot;
 mod power;
 mod prefs;
@@ -97,6 +98,7 @@ pub enum Workspace {
     Plant,
     Install,
     Dsp,
+    Plc,
 }
 
 /// Le finestre sovrapposte dell'aiuto.
@@ -364,6 +366,7 @@ pub enum Message {
     Power(power::Msg),
     Plant(plant::Msg),
     Install(install::Msg),
+    Plc(plc::Msg),
     Dsp(dsp::Msg),
 }
 
@@ -434,6 +437,7 @@ pub struct App {
     power: power::PowerState,
     plant: plant::PlantState,
     install: install::InstallState,
+    plc: plc::PlcState,
     dsp: dsp::DspState,
 }
 
@@ -548,6 +552,7 @@ impl App {
             power: power::PowerState::default(),
             plant: plant::PlantState::default(),
             install: install::InstallState::default(),
+            plc: plc::PlcState::default(),
             dsp: dsp::DspState::default(),
         };
         // ELECTRON_TEMA=chiaro|scuro sceglie il tema senza toccare le preferenze.
@@ -686,16 +691,53 @@ impl App {
         // ELECTRON_AREA=impianti apre gli impianti; ELECTRON_IMPIANTI=n sceglie lo strumento
         // (0 protezioni, 1 linee, 2 differenziale), ELECTRON_IMPIANTI_ESEMPIO=n l'esempio.
         // ELECTRON_AREA=schemi apre lo schema del quadro; ELECTRON_SCHEMA_ESEMPIO=n sceglie
-        // il quadro e ELECTRON_SCHEMA_CIRCUITO=n il circuito.
+        // il quadro, ELECTRON_SCHEMA_CIRCUITO=n il circuito e ELECTRON_SCHEMA_VISTA=0|1|2
+        // la vista (unifilare, multifilare, fronte quadro).
         if area == "schemi" {
             app.workspace = Workspace::Install;
             app.overlay = None;
             let n = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok());
             if let Some(e) = n("ELECTRON_SCHEMA_ESEMPIO") {
-                app.install.update(install::example(e));
+                let _ = app.install.update(install::example(e));
+            }
+            if let Some(v) = n("ELECTRON_SCHEMA_VISTA") {
+                let v = electron_install::pdf::View::ALL[v % 3];
+                let _ = app.install.update(install::Msg::View(v));
             }
             if let Some(c) = n("ELECTRON_SCHEMA_CIRCUITO") {
-                app.install.update(install::Msg::Select(c));
+                let _ = app.install.update(install::Msg::Select(c));
+            }
+        }
+        // ELECTRON_AREA=plc apre il PLC; ELECTRON_PLC_ESEMPIO=n sceglie l'esercizio,
+        // ELECTRON_PLC_INGRESSI=1,0 tiene premuti quei pulsanti e ELECTRON_PLC_MS=n fa
+        // girare il programma per n ms.
+        if area == "plc" {
+            app.workspace = Workspace::Plc;
+            app.overlay = None;
+            let n = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok());
+            if let Some(e) = n("ELECTRON_PLC_ESEMPIO") {
+                let _ = app.plc.update(plc::example(e));
+            }
+            let held: Vec<usize> = std::env::var("ELECTRON_PLC_INGRESSI")
+                .ok()
+                .map(|v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect())
+                .unwrap_or_default();
+            for i in &held {
+                let _ = app.plc.update(plc::Msg::Press(*i, true));
+            }
+            if let Some(ms) = n("ELECTRON_PLC_MS") {
+                for k in 0..ms / plc::TICK_MS as usize {
+                    // I pulsanti si rilasciano dopo mezzo secondo, come una pressione vera.
+                    if k == 10 {
+                        for i in &held {
+                            let _ = app.plc.update(plc::Msg::Press(*i, false));
+                        }
+                    }
+                    let _ = app.plc.update(plc::Msg::Tick);
+                }
+            }
+            if let Some(r) = n("ELECTRON_PLC_SEGMENTO") {
+                let _ = app.plc.update(plc::Msg::Select(r));
             }
         }
         if area == "impianti" {
@@ -799,7 +841,13 @@ impl App {
                 _ => None,
             }
         });
-        Subscription::batch([keys, tick])
+        let plc = if self.workspace == Workspace::Plc && self.plc.running() {
+            iced::time::every(std::time::Duration::from_millis(plc::TICK_MS))
+                .map(|_| Message::Plc(plc::Msg::Tick))
+        } else {
+            Subscription::none()
+        };
+        Subscription::batch([keys, tick, plc])
     }
 
     // ---- Interrogazioni usate dall'editor ----
@@ -1447,6 +1495,7 @@ impl App {
                     Workspace::Power => &["fasori", "trifase", "trasformatore", "motori"],
                     Workspace::Plant => &["impianti"],
                     Workspace::Install => &["schemi", "impianti"],
+                    Workspace::Plc => &["plc"],
                     Workspace::Dsp => dsp::SHEETS,
                 };
                 if w != Workspace::Schema
@@ -1459,7 +1508,8 @@ impl App {
             Message::Rf(m) => return self.rf.update(m),
             Message::Power(m) => self.power.update(m),
             Message::Plant(m) => self.plant.update(m),
-            Message::Install(m) => self.install.update(m),
+            Message::Install(m) => return self.install.update(m),
+            Message::Plc(m) => return self.plc.update(m),
             Message::Dsp(m) => return self.dsp.update(m),
             Message::SelectTool(tool) => {
                 self.tool = tool;
@@ -2080,7 +2130,13 @@ impl App {
     /// Le aree di progetto (RF ed elettrotecnica): campi a sinistra, grafici al centro e
     /// risultati a destra.
     fn view_rf(&self) -> Element<'_, Message> {
-        let (left, center, results) = if self.workspace == Workspace::Install {
+        let (left, center, results) = if self.workspace == Workspace::Plc {
+            (
+                self.plc.view_left(),
+                self.plc.view_center(),
+                self.plc.view_results(),
+            )
+        } else if self.workspace == Workspace::Install {
             (
                 self.install.view_left(),
                 self.install.view_center(),
@@ -2180,6 +2236,7 @@ impl App {
                 tab("Impianti", icons::Glyph::Breaker, Workspace::Plant),
                 tab("Schemi", icons::Glyph::Sheet, Workspace::Install),
                 tab("Segnali", icons::Glyph::Wave, Workspace::Dsp),
+                tab("PLC", icons::Glyph::Ladder, Workspace::Plc),
             ]
             .spacing(2),
         )
@@ -2391,6 +2448,7 @@ impl App {
                 space::horizontal(),
                 text(match (self.workspace, self.power.tool()) {
                     (Workspace::Install, _) => "Schemi · quadro e schema unifilare",
+                    (Workspace::Plc, _) => "PLC · linguaggio a contatti e simulazione",
                     (Workspace::Dsp, _) => self.dsp.title(),
                     (Workspace::Plant, _) => match self.plant.tool() {
                         plant::PlantTool::Protections => "Impianti · protezioni e selettività",
@@ -2763,7 +2821,12 @@ impl App {
             let plant = self.workspace == Workspace::Plant;
             let install = self.workspace == Workspace::Install;
             let dsp = self.workspace == Workspace::Dsp;
+            let plc = self.workspace == Workspace::Plc;
             let hint = match (power, self.power.tool()) {
+                _ if plc => Some(
+                    "Tieni premuti i pulsanti a sinistra · clic su un contatto o una bobina per \
+                     modificarlo · rotella per ingrandire, tasto destro per tutto il programma",
+                ),
                 _ if install => Some(
                     "Clic su una colonna per scegliere il circuito · rotella per ingrandire, \
                      trascina per spostare, tasto destro per il foglio intero · in rosso le \
@@ -2822,7 +2885,9 @@ impl App {
                 .size(theme::TEXT_XS)
                 .style(theme::text_secondary),
                 space::horizontal(),
-                text(if install {
+                text(if plc {
+                    "IEC 61131-3 · scansione simulata da 10 ms"
+                } else if install {
                     "Simboli IEC 60617 · verifiche CEI 64-8 · fogli A3"
                 } else if plant {
                     "Rete 230/400 V, cavi in rame, curve tipiche da catalogo"

@@ -731,6 +731,7 @@ dependencies = [
  "electron-dsp",
  "electron-install",
  "electron-learn",
+ "electron-plc",
  "electron-power",
  "electron-rf",
  "electron-sim",
@@ -770,12 +771,22 @@ dependencies = [
 name = "electron-install"
 version = "0.1.0"
 dependencies = [
+ "electron-core",
+ "electron-doc",
  "electron-power",
 ]
 
 [[package]]
 name = "electron-learn"
 version = "0.1.0"
+
+[[package]]
+name = "electron-plc"
+version = "0.1.0"
+dependencies = [
+ "electron-core",
+ "electron-doc",
+]
 
 [[package]]
 name = "electron-power"

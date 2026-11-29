@@ -4,17 +4,20 @@
 //! Il modello e il disegno sono nel crate `electron-install`; qui ci sono i campi, il
 //! foglio e i risultati.
 
-mod sheet;
+pub(crate) mod sheet;
 
 use iced::widget::{
     button, canvas, checkbox, column, container, pick_list, row, scrollable, space, text,
     text_input, Column,
 };
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Element, Length, Task};
 
+use electron_core::titleblock::TitleBlock;
+use electron_doc as doc;
 use electron_install::board::{examples, Board, Circuit, LoadKind, Rcd, RcdClass, System};
 use electron_install::drawing::Drawing;
-use electron_install::single_line::{self, cable_text, device_text};
+use electron_install::pdf::{self, View};
+use electron_install::single_line::{cable_text, device_text};
 use electron_power::cable::{Insulation, Method, DROP_LIMIT_PCT, SECTIONS};
 use electron_power::protection::{Curve, Device, RcdKind};
 
@@ -197,6 +200,7 @@ pub enum Msg {
     DesignAll,
     Design,
     Sheet(usize),
+    View(View),
     Name(String),
     Kind(Load),
     P(String),
@@ -208,6 +212,14 @@ pub enum Msg {
     Length(String),
     Insulation(Ins),
     Method(Posa),
+    TbTitle(String),
+    TbAuthor(String),
+    TbCompany(String),
+    TbNumber(String),
+    TbRevision(String),
+    TbDate(String),
+    ExportPdf,
+    PdfTo(Option<std::path::PathBuf>),
 }
 
 /// I testi dei campi numerici, finché non diventano valori validi.
@@ -227,7 +239,13 @@ pub struct InstallState {
     sheet: usize,
     buf: Buffers,
     note: Option<String>,
-    sheets: Vec<Drawing>,
+    sheets: Vec<(View, Drawing)>,
+    view: View,
+    /// I fogli completi (cornice e cartiglio), come escono nel PDF.
+    pages: Vec<doc::Drawing>,
+    tb: TitleBlock,
+    /// L'esito dell'ultima esportazione.
+    saved: Option<Result<String, String>>,
 }
 
 impl Default for InstallState {
@@ -239,6 +257,13 @@ impl Default for InstallState {
             buf: Buffers::default(),
             note: None,
             sheets: Vec::new(),
+            view: View::SingleLine,
+            pages: Vec::new(),
+            tb: TitleBlock {
+                date: crate::export::dialog::today(),
+                ..TitleBlock::default()
+            },
+            saved: None,
         };
         s.load(0);
         s
@@ -260,6 +285,7 @@ impl InstallState {
         self.selected = 0;
         self.sheet = 0;
         self.note = None;
+        self.tb.title = self.board.name.clone();
         self.buf.icc = plain(self.board.supply.icc_ka);
         self.buf.ra = plain(self.board.supply.ra);
         self.buf.demand = plain(self.board.demand);
@@ -276,20 +302,68 @@ impl InstallState {
     }
 
     fn redraw(&mut self) {
-        self.sheets = single_line::sheets(&self.board);
+        self.sheets = pdf::drawings(&self.board);
+        self.pages = pdf::pages(&self.board, &self.tb);
         self.sheet = self.sheet.min(self.sheets.len().saturating_sub(1));
+        // Un circuito in più o in meno sposta i fogli: si resta sulla stessa vista.
+        if self.sheets.get(self.sheet).map(|s| s.0) != Some(self.view) {
+            self.follow();
+        }
+    }
+
+    /// Porta il foglio sulla vista corrente che mostra il circuito scelto.
+    fn follow(&mut self) {
+        if let Some(n) = pdf::locate(&self.sheets, self.view, self.selected) {
+            self.sheet = n;
+        }
     }
 
     fn circuit(&mut self) -> Option<&mut Circuit> {
         self.board.circuits.get_mut(self.selected)
     }
 
-    pub fn update(&mut self, msg: Msg) {
+    pub fn update(&mut self, msg: Msg) -> Task<Message> {
         match msg {
             Msg::Example(e) => {
                 self.load(e.0);
-                return;
+                return Task::none();
             }
+            Msg::ExportPdf => {
+                let name = if self.tb.title.trim().is_empty() {
+                    "schema-quadro".to_string()
+                } else {
+                    self.tb.title.trim().to_string()
+                };
+                return Task::perform(
+                    async move {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("Documento PDF", &["pdf"])
+                            .set_file_name(format!("{name}.pdf"))
+                            .save_file()
+                            .await
+                            .map(|h| h.path().to_path_buf())
+                    },
+                    |p| m(Msg::PdfTo(p)),
+                );
+            }
+            Msg::PdfTo(None) => return Task::none(),
+            Msg::PdfTo(Some(mut path)) => {
+                if path.extension().is_none() {
+                    path.set_extension("pdf");
+                }
+                let bytes = pdf::pdf(&self.board, &self.tb);
+                self.saved = Some(match std::fs::write(&path, bytes) {
+                    Ok(()) => Ok(format!("Schema salvato in {}", path.display())),
+                    Err(e) => Err(format!("Impossibile scrivere {}: {e}", path.display())),
+                });
+                return Task::none();
+            }
+            Msg::TbTitle(v) => self.tb.title = v,
+            Msg::TbAuthor(v) => self.tb.author = v,
+            Msg::TbCompany(v) => self.tb.company = v,
+            Msg::TbNumber(v) => self.tb.drawing_number = v,
+            Msg::TbRevision(v) => self.tb.revision = v,
+            Msg::TbDate(v) => self.tb.date = v,
             Msg::ThreePhase(b) => {
                 self.board.supply.three_phase = b;
                 if !b {
@@ -323,14 +397,20 @@ impl InstallState {
             Msg::Select(i) => {
                 if i < self.board.circuits.len() {
                     self.selected = i;
-                    self.sheet = i / single_line::PER_SHEET;
+                    self.follow();
                     self.fill_circuit();
                 }
-                return;
+                return Task::none();
             }
             Msg::Sheet(n) => {
                 self.sheet = n.min(self.sheets.len().saturating_sub(1));
-                return;
+                self.view = self.sheets[self.sheet].0;
+                return Task::none();
+            }
+            Msg::View(v) => {
+                self.view = v;
+                self.follow();
+                return Task::none();
             }
             Msg::Add => {
                 let n = self.board.circuits.len() + 1;
@@ -353,8 +433,9 @@ impl InstallState {
                 c.design();
                 self.board.circuits.push(c);
                 self.selected = n - 1;
-                self.sheet = self.selected / single_line::PER_SHEET;
                 self.fill_circuit();
+                self.redraw();
+                self.follow();
             }
             Msg::Remove => {
                 if self.board.circuits.len() > 1 {
@@ -452,6 +533,7 @@ impl InstallState {
             }
         }
         self.redraw();
+        Task::none()
     }
 
     // ---- Viste ----
@@ -696,6 +778,33 @@ impl InstallState {
                 .align_y(Alignment::Center),
             );
         }
+        col = col.push(space::vertical().height(6));
+        col = col.push(widgets::section("Cartiglio"));
+        let tb = &self.tb;
+        for (label, value, msg) in [
+            ("Titolo", &tb.title, Msg::TbTitle as fn(String) -> Msg),
+            ("Disegnato da", &tb.author, Msg::TbAuthor),
+            ("Ente o azienda", &tb.company, Msg::TbCompany),
+            ("Numero disegno", &tb.drawing_number, Msg::TbNumber),
+            ("Revisione", &tb.revision, Msg::TbRevision),
+            ("Data", &tb.date, Msg::TbDate),
+        ] {
+            col = col.push(
+                row![
+                    text(label)
+                        .size(theme::TEXT_SM)
+                        .style(theme::text_secondary)
+                        .width(110),
+                    text_input("", value)
+                        .on_input(move |v| m(msg(v)))
+                        .style(theme::input(true))
+                        .padding([4, 8])
+                        .size(theme::TEXT_SM),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
         container(thin(scrollable(container(col).padding(iced::Padding {
             top: 10.0,
             right: 16.0,
@@ -718,9 +827,31 @@ impl InstallState {
         };
         let toolbar = row![
             icons::icon(icons::Glyph::Sheet, 16.0, icons::Tone::Accent),
-            text("Schema unifilare")
-                .size(theme::TEXT_MD)
-                .font(theme::SANS_SEMIBOLD),
+            container(
+                iced::widget::Row::from_vec(
+                    View::ALL
+                        .iter()
+                        .map(|v| {
+                            button(
+                                text(v.label())
+                                    .size(theme::TEXT_SM)
+                                    .font(theme::SANS_MEDIUM),
+                            )
+                            .padding([4, 10])
+                            .style(theme::tab(self.view == *v))
+                            .on_press(m(Msg::View(*v)))
+                            .into()
+                        })
+                        .collect(),
+                )
+                .spacing(2),
+            )
+            .padding(3)
+            .style(|th: &iced::Theme| {
+                container::Style::default()
+                    .background(theme::tokens(th).chrome)
+                    .border(iced::border::rounded(theme::RADIUS_MD + 2.0))
+            }),
             space::horizontal(),
             nav("‹", self.sheet.checked_sub(1)),
             text(format!("Foglio {}/{}", self.sheet + 1, total))
@@ -729,8 +860,15 @@ impl InstallState {
                 .wrapping(iced::widget::text::Wrapping::None),
             nav("›", (self.sheet + 1 < total).then_some(self.sheet + 1)),
             widgets::labeled_button(
+                icons::Glyph::Export,
+                "PDF",
+                icons::Tone::Normal,
+                Some(m(Msg::ExportPdf)),
+                theme::ghost,
+            ),
+            widgets::labeled_button(
                 icons::Glyph::Book,
-                "Schemi e quadri",
+                "Teoria",
                 icons::Tone::Normal,
                 Some(Message::ShowSheet("schemi")),
                 theme::ghost,
@@ -738,17 +876,19 @@ impl InstallState {
         ]
         .spacing(10)
         .align_y(Alignment::Center);
-        let body: Element<'_, Message> = match self.sheets.get(self.sheet) {
-            Some(d) => canvas(sheet::SheetView {
-                drawing: d,
-                selected: Some(self.selected),
-                on_select: |i| m(Msg::Select(i)),
-            })
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into(),
-            None => text("").into(),
-        };
+        let body: Element<'_, Message> =
+            match (self.pages.get(self.sheet), self.sheets.get(self.sheet)) {
+                (Some(page), Some((_, d))) => canvas(sheet::SheetView {
+                    page,
+                    hotspots: &d.hotspots,
+                    selected: Some(self.selected),
+                    on_select: |i| m(Msg::Select(i)),
+                })
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+                _ => text("").into(),
+            };
         column![
             container(toolbar).padding([8, 12]),
             container(body)
@@ -938,12 +1078,22 @@ impl InstallState {
                 .size(theme::TEXT_SM)
                 .style(theme::text_danger)
         };
+        if let Some(saved) = &self.saved {
+            col = col.push(card(match saved {
+                Ok(s) => text(s.clone())
+                    .size(theme::TEXT_SM)
+                    .style(theme::text_accent),
+                Err(e) => text(e.clone())
+                    .size(theme::TEXT_SM)
+                    .style(theme::text_danger),
+            }));
+        }
         col = col.push(card(
             column![
                 summary,
                 text(
-                    "Il disegno è un A3 con il cartiglio: l'esportazione in PDF lo userà così \
-                 com'è."
+                    "Il PDF è identico al foglio: A3 orizzontale con la cornice, le zone di \
+                 riferimento e il cartiglio compilato a sinistra."
                 )
                 .size(theme::TEXT_XS)
                 .style(theme::text_muted)
