@@ -13,10 +13,12 @@
 //! - [`twoport`]: parametri S e di rumore di un transistor: stabilità, guadagni, cerchi;
 //! - [`touchstone`]: lettura dei file .s1p e .s2p dei costruttori.
 
+pub mod antenna;
 mod complex;
 pub mod matching;
 pub mod network;
 pub mod smith;
+pub mod spectrum;
 pub mod touchstone;
 pub mod twoport;
 

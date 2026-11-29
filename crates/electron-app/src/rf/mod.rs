@@ -3,10 +3,14 @@
 //! I calcoli sono nel crate `electron-rf`; qui ci sono lo stato dei campi, i messaggi e le
 //! viste dei pannelli.
 
+mod antenna;
 mod lna;
 mod smith_chart;
+mod spectrum;
 
+pub use antenna::{Kind as AntennaKind, Msg as AntennaMsg};
 pub use lna::{Msg as LnaMsg, Plane};
+pub use spectrum::{Msg as SpectrumMsg, SCENARIOS};
 
 use iced::widget::{
     button, canvas, checkbox, column, container, pick_list, row, scrollable, space, text,
@@ -94,12 +98,16 @@ pub struct Row {
 pub enum RfTool {
     Matching,
     Lna,
+    Spectrum,
+    Antenna,
 }
 
 #[derive(Debug, Clone)]
 pub enum Msg {
     Tool(RfTool),
     Lna(lna::Msg),
+    Spectrum(spectrum::Msg),
+    Antenna(antenna::Msg),
     Z0(String),
     F0(String),
     BandLo(String),
@@ -135,6 +143,8 @@ pub struct RfState {
     admittance: bool,
     tool: RfTool,
     lna: lna::LnaState,
+    spectrum: spectrum::SpectrumState,
+    antenna: antenna::AntennaState,
 }
 
 impl Default for RfState {
@@ -151,6 +161,8 @@ impl Default for RfState {
             admittance: false,
             tool: RfTool::Matching,
             lna: lna::LnaState::default(),
+            spectrum: spectrum::SpectrumState::default(),
+            antenna: antenna::AntennaState::default(),
         }
     }
 }
@@ -161,7 +173,7 @@ pub(super) fn positive(s: &str) -> Option<f64> {
 }
 
 /// Un numero qualsiasi (anche negativo) con prefisso SI.
-fn number(s: &str) -> Option<f64> {
+pub(super) fn number(s: &str) -> Option<f64> {
     let t = s.trim().replace('−', "-");
     match t.strip_prefix('-') {
         Some(rest) => parse_si(rest).map(|v| -v),
@@ -170,10 +182,37 @@ fn number(s: &str) -> Option<f64> {
     .filter(|v| v.is_finite())
 }
 
-/// Il valore scritto in un campo, con il prefisso SI ma senza unità.
+/// Il valore scritto in un campo, con il prefisso SI ma senza unità, con abbastanza cifre
+/// da non perdere precisione (2.4835G, non 2,48G).
 pub(super) fn field(v: f64) -> String {
-    let s = format_si(v, "");
-    s.trim().replace(' ', "")
+    if v == 0.0 || !v.is_finite() {
+        return "0".into();
+    }
+    const PREFIXES: [(f64, &str); 9] = [
+        (1e9, "G"),
+        (1e6, "M"),
+        (1e3, "k"),
+        (1.0, ""),
+        (1e-3, "m"),
+        (1e-6, "u"),
+        (1e-9, "n"),
+        (1e-12, "p"),
+        (1e-15, "f"),
+    ];
+    let a = v.abs();
+    let (scale, p) = PREFIXES
+        .iter()
+        .copied()
+        .find(|(k, _)| a >= *k * 0.999_999_5)
+        .unwrap_or((1e-15, "f"));
+    let m = v / scale;
+    // Sei cifre significative, senza zeri in fondo.
+    let decimals = (5 - m.abs().log10().floor() as i32).clamp(0, 6) as usize;
+    let mut s = format!("{m:.decimals$}");
+    if s.contains('.') {
+        s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+    }
+    format!("{s}{p}")
 }
 
 impl RfState {
@@ -227,6 +266,21 @@ impl RfState {
         match msg {
             Msg::Tool(t) => self.tool = t,
             Msg::Lna(m) => return self.lna.update(m),
+            Msg::Spectrum(m) => self.spectrum.update(m),
+            Msg::Antenna(antenna::Msg::ToSmith) => {
+                if let Some((z, f0, band)) = self.antenna.for_smith() {
+                    self.load_r = field((z.re * 100.0).round() / 100.0);
+                    self.load_x = field((z.im * 100.0).round() / 100.0);
+                    self.f0 = field(f0);
+                    if let Some((lo, hi)) = band {
+                        self.band_lo = field(lo);
+                        self.band_hi = field(hi);
+                    }
+                    self.rows.clear();
+                    self.tool = RfTool::Matching;
+                }
+            }
+            Msg::Antenna(m) => return self.antenna.update(m),
             Msg::Z0(s) => self.z0 = s,
             Msg::F0(s) => self.f0 = s,
             Msg::BandLo(s) => self.band_lo = s,
@@ -343,19 +397,23 @@ impl RfState {
                 .spacing(6)
                 .align_y(Alignment::Center),
             )
-            .width(Length::Fill)
-            .padding([5, 8])
+            .width(Length::Shrink)
+            .padding([5, 7])
             .style(theme::tab(active))
             .on_press(Message::Rf(Msg::Tool(t)))
             .into()
         };
         let tabs = segmented(vec![
-            tab("Adattamento", icons::Glyph::Smith, RfTool::Matching),
-            tab("Amplificatore LNA", icons::Glyph::Antenna, RfTool::Lna),
+            tab("Smith", icons::Glyph::Smith, RfTool::Matching),
+            tab("LNA", icons::Glyph::Chip, RfTool::Lna),
+            tab("Spettro", icons::Glyph::Layers, RfTool::Spectrum),
+            tab("Antenne", icons::Glyph::Antenna, RfTool::Antenna),
         ]);
         let body = match self.tool {
             RfTool::Matching => self.view_matching_left(),
             RfTool::Lna => self.lna.view_left(),
+            RfTool::Spectrum => self.spectrum.view_left(),
+            RfTool::Antenna => self.antenna.view_left(),
         };
         container(
             column![
@@ -384,6 +442,8 @@ impl RfState {
         match self.tool {
             RfTool::Matching => self.view_matching_center(),
             RfTool::Lna => self.lna.view_center(),
+            RfTool::Spectrum => self.spectrum.view_center(),
+            RfTool::Antenna => self.antenna.view_center(),
         }
     }
 
@@ -391,6 +451,8 @@ impl RfState {
         match self.tool {
             RfTool::Matching => self.view_matching_results(),
             RfTool::Lna => self.lna.view_results(),
+            RfTool::Spectrum => self.spectrum.view_results(),
+            RfTool::Antenna => self.antenna.view_results(),
         }
     }
 
@@ -1021,6 +1083,27 @@ fn step(kind: Kind, v: f64, up: bool) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn i_campi_non_perdono_cifre() {
+        assert_eq!(field(2.4835e9), "2.4835G");
+        assert_eq!(field(2.6e-12), "2.6p");
+        assert_eq!(field(-150.0), "-150");
+        assert_eq!(field(1e6), "1M");
+        assert_eq!(field(0.5), "500m");
+        assert_eq!(positive(&field(2.4835e9)), Some(2.4835e9));
+    }
+
+    #[test]
+    fn l_antenna_passa_alla_carta_di_smith() {
+        let mut s = RfState::default();
+        let _ = s.update(Msg::Tool(RfTool::Antenna));
+        let _ = s.update(Msg::Antenna(antenna::Msg::ToSmith));
+        assert_eq!(s.tool, RfTool::Matching);
+        let n = s.network().expect("campi validi");
+        assert!(n.load.r > 55.0 && n.load.r < 73.0, "R = {}", n.load.r);
+        assert_eq!(n.f0, 2.44e9);
+    }
 
     #[test]
     fn il_clic_sul_centro_mette_z0() {
