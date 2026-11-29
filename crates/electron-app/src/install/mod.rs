@@ -4,7 +4,7 @@
 //! Il modello e il disegno sono nel crate `electron-install`; qui ci sono i campi, il
 //! foglio e i risultati.
 
-mod sheet;
+pub(crate) mod sheet;
 
 use iced::widget::{
     button, canvas, checkbox, column, container, pick_list, row, scrollable, space, text,

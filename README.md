@@ -83,6 +83,14 @@ Applicazione desktop in Rust per macOS e Windows.
   conduttore, dalle sbarre alla morsettiera X1 numerata) e il fronte quadro con i moduli
   DIN e il centralino più piccolo con almeno il 20 % di riserva; tutti i fogli si
   esportano in un PDF con la cornice, le zone di riferimento e il cartiglio compilato.
+- **PLC** (pulsante "PLC" in alto): programmi in linguaggio a contatti (ladder, IEC
+  61131-3) con contatti NA, NC e di fronte, bobine, Set e Reset, temporizzatori TON,
+  TOF e TP e contatori CTU e CTD; il ciclo di scansione è simulato: i pulsanti del
+  quadro si tengono premuti con il mouse, i contatti chiusi e i fili sotto tensione
+  diventano verdi, si può andare una scansione alla volta; cinque esercizi (marcia e
+  arresto con autoritenuta, teleinvertitore, stella-triangolo, semaforo, nastro con
+  conteggio pezzi), modifica di contatti, uscite e segmenti, avviso per le bobine
+  doppie e PDF su fogli A3 con il cartiglio e la tabella delle variabili.
 - **Segnali** (pulsante "Segnali" in alto), elaborazione numerica dei segnali:
   - **filtri**: progetto di FIR (finestre fisse, Kaiser, Parks-McClellan equiripple) e
     IIR (Butterworth, Chebyshev I e II, ellittici, con prewarping e trasformazione
@@ -141,6 +149,7 @@ Applicazione desktop in Rust per macOS e Windows.
 | `electron-core` | Modello del circuito, schema, netlist, catalogo, unità, file |
 | `electron-sim` | Motore MNA: DC con Newton-Raphson, transitorio con trapezi ed Eulero; modelli di diodo e Zener, BJT (Ebers-Moll) e Darlington, MOSFET (livello 1), op-amp, regolatori, uscite digitali, driver di gate |
 | `electron-power` | Elettrotecnica e impianti: monofase, trifase, rifasamento, trasformatore, motori, protezioni, cavi |
+| `electron-plc` | PLC: ladder IEC 61131-3, simulazione del ciclo di scansione, esercizi, disegno e PDF |
 | `electron-install` | Schemi degli impianti: quadro, circuiti, verifiche, unifilare, multifilare e fronte quadro a fogli, PDF |
 | `electron-dsp` | Segnali: finestre, FIR (finestre, Parks-McClellan), IIR (prototipi analogici e bilineare), biquad, codice C, FFT (anche Bluestein), spettro, STFT, generatore di segnali |
 | `electron-learn` | Schede di teoria in Markdown |
