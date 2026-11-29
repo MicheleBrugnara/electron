@@ -1,13 +1,16 @@
 //! L'area "Segnali": elaborazione numerica dei segnali. Il progetto dei filtri digitali
-//! (FIR e IIR), il piano Z interattivo, l'analizzatore FFT e lo spettrogramma.
+//! (FIR e IIR), il piano Z interattivo, l'analizzatore FFT, lo spettrogramma e le
+//! wavelet.
 //!
 //! I calcoli sono nel crate `electron-dsp`.
 
 mod chart;
 mod fftview;
 mod filters;
+mod levels;
 mod spectrogram;
 mod stftview;
+mod waveletview;
 mod zdesign;
 mod zplane;
 
@@ -27,14 +30,16 @@ pub enum DspTool {
     ZPlane,
     Fft,
     Stft,
+    Wavelet,
 }
 
 impl DspTool {
-    pub const ALL: [DspTool; 4] = [
+    pub const ALL: [DspTool; 5] = [
         DspTool::Filters,
         DspTool::ZPlane,
         DspTool::Fft,
         DspTool::Stft,
+        DspTool::Wavelet,
     ];
 }
 
@@ -45,6 +50,7 @@ pub enum Msg {
     ZPlane(zdesign::Msg),
     Fft(fftview::Msg),
     Stft(stftview::Msg),
+    Wavelet(waveletview::Msg),
     /// Un esempio dello strumento aperto (per l'ambiente di sviluppo).
     Example(usize),
 }
@@ -56,10 +62,16 @@ pub struct DspState {
     zplane: zdesign::ZDesignState,
     fft: fftview::FftState,
     stft: stftview::StftState,
+    wavelet: waveletview::WaveletState,
 }
 
 /// Le schede di teoria dell'area.
-pub const SHEETS: &[&str] = &["filtri-digitali", "trasformata-z", "analisi-spettrale"];
+pub const SHEETS: &[&str] = &[
+    "filtri-digitali",
+    "trasformata-z",
+    "analisi-spettrale",
+    "wavelet",
+];
 
 impl DspState {
     pub fn update(&mut self, msg: Msg) -> Task<Message> {
@@ -69,11 +81,13 @@ impl DspState {
             Msg::ZPlane(m) => self.zplane.update(m),
             Msg::Fft(m) => self.fft.update(m),
             Msg::Stft(m) => self.stft.update(m),
+            Msg::Wavelet(m) => self.wavelet.update(m),
             Msg::Example(n) => match self.tool {
                 DspTool::Filters => return self.filters.update(filters::example(n)),
                 DspTool::ZPlane => self.zplane.update(zdesign::example(n)),
                 DspTool::Fft => self.fft.update(fftview::example(n)),
                 DspTool::Stft => self.stft.update(stftview::example(n)),
+                DspTool::Wavelet => self.wavelet.update(waveletview::example(n)),
             },
         }
         Task::none()
@@ -86,6 +100,7 @@ impl DspState {
             DspTool::ZPlane => "Segnali · piano Z e trasformata Z",
             DspTool::Fft => "Segnali · analizzatore FFT",
             DspTool::Stft => "Segnali · spettrogramma",
+            DspTool::Wavelet => "Segnali · wavelet",
         }
     }
 
@@ -107,6 +122,10 @@ impl DspState {
             DspTool::Stft => {
                 "Allunga o accorcia la finestra: guadagni in frequenza quello che perdi nel tempo"
             }
+            DspTool::Wavelet => {
+                "Passa sopra lo scalogramma per leggere tempo e frequenza · cambia famiglia e \
+                 soglia e guarda quanti coefficienti restano"
+            }
         }
     }
 
@@ -124,13 +143,15 @@ impl DspState {
             tab("Filtri", DspTool::Filters),
             tab("Piano Z", DspTool::ZPlane),
             tab("FFT", DspTool::Fft),
-            tab("Spettrogramma", DspTool::Stft),
+            tab("STFT", DspTool::Stft),
+            tab("Wavelet", DspTool::Wavelet),
         ]);
         let body = match self.tool {
             DspTool::Filters => self.filters.view_left(),
             DspTool::ZPlane => self.zplane.view_left(),
             DspTool::Fft => self.fft.view_left(),
             DspTool::Stft => self.stft.view_left(),
+            DspTool::Wavelet => self.wavelet.view_left(),
         };
         container(
             column![
@@ -161,6 +182,7 @@ impl DspState {
             DspTool::ZPlane => self.zplane.view_center(),
             DspTool::Fft => self.fft.view_center(),
             DspTool::Stft => self.stft.view_center(),
+            DspTool::Wavelet => self.wavelet.view_center(),
         }
     }
 
@@ -170,11 +192,12 @@ impl DspState {
             DspTool::ZPlane => self.zplane.view_results(),
             DspTool::Fft => self.fft.view_results(),
             DspTool::Stft => self.stft.view_results(),
+            DspTool::Wavelet => self.wavelet.view_results(),
         }
     }
 }
 
-/// Per le schermate: lo strumento `n` (0 filtri, 1 piano Z, 2 FFT, 3 spettrogramma).
+/// Per le schermate: lo strumento `n` (0 filtri, 1 piano Z, 2 FFT, 3 spettrogramma, 4 wavelet).
 pub fn tool(n: usize) -> Msg {
     Msg::Tool(DspTool::ALL[n % DspTool::ALL.len()])
 }

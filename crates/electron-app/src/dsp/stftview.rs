@@ -404,19 +404,19 @@ impl StftState {
         tc = tc.fit_y();
         tc.x_fmt = |v| format!("{} s", num_short(v));
         tc.header = "Il segnale nel tempo".into();
-        let sg = Spectrogram {
-            stft: a.stft,
-            fs: a.fs,
-            duration: a.dur,
-            range_db: self.range as f64,
-            header: format!(
+        let sg = Spectrogram::from_stft(
+            a.stft,
+            a.fs,
+            a.dur,
+            self.range as f64,
+            format!(
                 "Spettrogramma · finestra {} di {} campioni ({}), passo {}",
                 Win(self.window),
                 self.len,
                 format_si(self.len as f64 / a.fs, "s"),
                 a.hop
             ),
-        };
+        );
         let pad = iced::Padding {
             top: 0.0,
             right: 12.0,

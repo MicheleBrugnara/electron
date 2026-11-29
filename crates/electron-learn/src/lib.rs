@@ -235,6 +235,11 @@ pub const SHEETS: &[Sheet] = &[
         body: include_str!("../schede/analisi-spettrale.md"),
     },
     Sheet {
+        id: "wavelet",
+        title: "Wavelet: scalogramma, livelli e pulizia dal rumore",
+        body: include_str!("../schede/wavelet.md"),
+    },
+    Sheet {
         id: "pcb",
         title: "Dalla simulazione al PCB",
         body: include_str!("../schede/pcb.md"),
