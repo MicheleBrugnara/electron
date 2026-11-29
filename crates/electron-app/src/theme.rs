@@ -535,3 +535,21 @@ fn mix(a: Color, b: Color, k: f32) -> Color {
         a.a,
     )
 }
+
+/// Pulsantino sugli schermi scuri degli strumenti (per esempio "Esporta").
+pub fn screen_button(_theme: &Theme, status: button::Status) -> button::Style {
+    let a = match status {
+        button::Status::Hovered => 0.22,
+        button::Status::Pressed => 0.32,
+        _ => 0.10,
+    };
+    button::Style {
+        background: Some(with_alpha(SCREEN_TEXT, a).into()),
+        text_color: SCREEN_TEXT,
+        border: border::rounded(RADIUS_MD)
+            .width(1)
+            .color(with_alpha(SCREEN_TEXT, 0.18)),
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}

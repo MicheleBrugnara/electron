@@ -10,6 +10,7 @@ use iced::{Color, Point, Rectangle, Renderer, Theme, Vector};
 use electron_core::units::format_si;
 use electron_power::Complex;
 
+use crate::export::Surface;
 use crate::{theme, Message};
 
 /// Tensione (punta piena) o corrente (punta aperta): hanno scale diverse.
@@ -194,7 +195,7 @@ impl PhasorDiagram {
     }
 }
 
-fn label(frame: &mut Frame, s: String, p: Point, c: Color, size: f32) {
+fn label<S: Surface>(frame: &mut S, s: String, p: Point, c: Color, size: f32) {
     frame.fill_text(Text {
         content: s,
         position: p,
@@ -208,8 +209,8 @@ fn label(frame: &mut Frame, s: String, p: Point, c: Color, size: f32) {
 }
 
 /// Una freccia da `a` a `b` in pixel; punta piena o aperta.
-fn arrow(
-    frame: &mut Frame,
+fn arrow<S: Surface>(
+    frame: &mut S,
     a: Point,
     b: Point,
     color: Color,
@@ -271,38 +272,17 @@ fn arrow(
     }
 }
 
-impl canvas::Program<Message> for PhasorDiagram {
-    type State = DiagramState;
-
-    fn update(
+impl PhasorDiagram {
+    /// Disegna il grafico su una superficie qualsiasi: lo schermo o un'esportazione.
+    #[allow(clippy::too_many_lines)]
+    pub fn paint<S: Surface>(
         &self,
-        state: &mut DiagramState,
-        event: &Event,
-        bounds: Rectangle,
-        cursor: Cursor,
-    ) -> Option<Action<Message>> {
-        match event {
-            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                state.hover = cursor.position_in(bounds);
-                Some(Action::request_redraw())
-            }
-            Event::Mouse(mouse::Event::CursorLeft) => {
-                state.hover = None;
-                Some(Action::request_redraw())
-            }
-            _ => None,
-        }
-    }
-
-    fn draw(
-        &self,
+        frame: &mut S,
         state: &DiagramState,
-        renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
+    ) {
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::SCREEN_BG);
         let text_color = theme::SCREEN_TEXT;
         let muted = Color {
@@ -318,7 +298,7 @@ impl canvas::Program<Message> for PhasorDiagram {
                 font: theme::MONO,
                 ..Text::default()
             });
-            return vec![frame.into_geometry()];
+            return;
         };
 
         // Assi reale e immaginario passanti per l'origine.
@@ -356,14 +336,14 @@ impl canvas::Program<Message> for PhasorDiagram {
             Stroke::default().with_color(axis).with_width(1.0),
         );
         label(
-            &mut frame,
+            frame,
             "Re".into(),
             Point::new(bounds.width - 14.0, v.origin.y - 9.0),
             muted,
             10.5,
         );
         label(
-            &mut frame,
+            frame,
             "Im".into(),
             Point::new(v.origin.x + 12.0, 10.0),
             muted,
@@ -400,7 +380,7 @@ impl canvas::Program<Message> for PhasorDiagram {
             );
             let mid = (a0 + a1) / 2.0;
             label(
-                &mut frame,
+                frame,
                 a.label.clone(),
                 Point::new(
                     v.origin.x + (r + 11.0) * mid.cos() as f32,
@@ -417,7 +397,7 @@ impl canvas::Program<Message> for PhasorDiagram {
             for a in self.arrows.iter().filter(|a| a.quantity == q) {
                 let (p0, p1) = (v.at(a.from, q), v.at(a.to, q));
                 arrow(
-                    &mut frame,
+                    frame,
                     p0,
                     p1,
                     a.color,
@@ -448,13 +428,13 @@ impl canvas::Program<Message> for PhasorDiagram {
                 at.y += 13.0;
             }
             placed.push(at);
-            label(&mut frame, a.label.clone(), at, a.color, 11.5);
+            label(frame, a.label.clone(), at, a.color, 11.5);
         }
         for d in &self.dots {
             let p = v.at(d.at, d.quantity);
             frame.fill(&Path::circle(p, 3.6), d.color);
             label(
-                &mut frame,
+                frame,
                 d.label.into(),
                 Point::new(p.x - 12.0, p.y + 12.0),
                 d.color,
@@ -501,6 +481,42 @@ impl canvas::Program<Message> for PhasorDiagram {
                 });
             }
         }
+    }
+}
+
+impl canvas::Program<Message> for PhasorDiagram {
+    type State = DiagramState;
+
+    fn update(
+        &self,
+        state: &mut DiagramState,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Option<Action<Message>> {
+        match event {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                state.hover = cursor.position_in(bounds);
+                Some(Action::request_redraw())
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                state.hover = None;
+                Some(Action::request_redraw())
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        state: &DiagramState,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        self.paint(&mut frame, state, theme, bounds, cursor);
         vec![frame.into_geometry()]
     }
 }
@@ -519,18 +535,17 @@ pub const Q_COLOR: Color = Color::from_rgb(0.957, 0.447, 0.714);
 pub const S_COLOR: Color = Color::from_rgb(0.220, 0.741, 0.973);
 pub const AFTER_COLOR: Color = Color::from_rgb(0.290, 0.871, 0.502);
 
-impl canvas::Program<Message> for PowerTriangle {
-    type State = ();
-
-    fn draw(
+impl PowerTriangle {
+    /// Disegna il grafico su una superficie qualsiasi: lo schermo o un'esportazione.
+    #[allow(clippy::too_many_lines)]
+    pub fn paint<S: Surface>(
         &self,
+        frame: &mut S,
         _state: &(),
-        renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
+    ) {
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::SCREEN_BG);
         let muted = Color {
             a: 0.62,
@@ -556,7 +571,7 @@ impl canvas::Program<Message> for PowerTriangle {
                 font: theme::MONO,
                 ..Text::default()
             });
-            return vec![frame.into_geometry()];
+            return;
         }
         let (left, right, top, bottom) = (24.0f32, 96.0f32, 30.0f32, 18.0f32);
         let w = (bounds.width - left - right).max(20.0) as f64;
@@ -566,7 +581,7 @@ impl canvas::Program<Message> for PowerTriangle {
         let at = |p: f64, q: f64| Point::new(o.x + (p * k) as f32, o.y - (q * k) as f32);
         let a = at(self.p, 0.0);
         let b = at(self.p, self.q);
-        let side = |frame: &mut Frame, p0: Point, p1: Point, c: Color, wd: f32| {
+        let side = |frame: &mut S, p0: Point, p1: Point, c: Color, wd: f32| {
             frame.stroke(
                 &Path::line(p0, p1),
                 Stroke::default()
@@ -584,10 +599,10 @@ impl canvas::Program<Message> for PowerTriangle {
             }),
             Color { a: 0.08, ..S_COLOR },
         );
-        side(&mut frame, o, a, P_COLOR, 2.4);
-        side(&mut frame, a, b, Q_COLOR, 2.4);
-        side(&mut frame, o, b, S_COLOR, 2.4);
-        let tag = |frame: &mut Frame, s: String, p: Point, c: Color| {
+        side(frame, o, a, P_COLOR, 2.4);
+        side(frame, a, b, Q_COLOR, 2.4);
+        side(frame, o, b, S_COLOR, 2.4);
+        let tag = |frame: &mut S, s: String, p: Point, c: Color| {
             frame.fill_text(Text {
                 content: s,
                 position: p,
@@ -599,23 +614,23 @@ impl canvas::Program<Message> for PowerTriangle {
             });
         };
         tag(
-            &mut frame,
+            frame,
             format!("P {}", format_si(self.p, "W")),
             Point::new(o.x + 4.0, o.y + if self.q >= 0.0 { 10.0 } else { -10.0 }),
             P_COLOR,
         );
         tag(
-            &mut frame,
+            frame,
             format!("Q {}", format_si(self.q, "var")),
             Point::new(a.x + 6.0, b.y + if self.q >= 0.0 { 4.0 } else { -4.0 }),
             Q_COLOR,
         );
         if let Some(q2) = self.q_after {
             let b2 = at(self.p, q2);
-            side(&mut frame, o, b2, AFTER_COLOR, 2.0);
+            side(frame, o, b2, AFTER_COLOR, 2.0);
             frame.fill(&Path::circle(b2, 3.0), AFTER_COLOR);
             tag(
-                &mut frame,
+                frame,
                 format!("Q' {}", format_si(q2, "var")),
                 Point::new(b2.x + 6.0, b2.y + if q2 >= 0.0 { -2.0 } else { 10.0 }),
                 AFTER_COLOR,
@@ -623,11 +638,30 @@ impl canvas::Program<Message> for PowerTriangle {
         }
         let mid = Point::new((o.x + b.x) / 2.0, (o.y + b.y) / 2.0);
         tag(
-            &mut frame,
+            frame,
             format!("S {}", format_si(self.q.hypot(self.p), "VA")),
             Point::new(mid.x - 70.0, mid.y - 10.0),
             S_COLOR,
         );
+    }
+}
+
+impl canvas::Program<Message> for PowerTriangle {
+    type State = ();
+
+    fn draw(
+        &self,
+        state: &(),
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        self.paint(&mut frame, state, theme, bounds, cursor);
         vec![frame.into_geometry()]
     }
 }
+
+crate::paintable!(PhasorDiagram, DiagramState);
+crate::paintable!(PowerTriangle, ());

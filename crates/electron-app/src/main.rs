@@ -4,10 +4,12 @@ mod analysis;
 mod dsp;
 mod editor;
 mod examples;
+mod export;
 mod flow;
 mod help;
 mod history;
 mod icons;
+mod install;
 mod parts;
 mod plant;
 mod plot;
@@ -93,6 +95,7 @@ pub enum Workspace {
     Rf,
     Power,
     Plant,
+    Install,
     Dsp,
 }
 
@@ -101,6 +104,8 @@ pub enum Workspace {
 pub enum Overlay {
     Welcome,
     Shortcuts,
+    /// Esportazione dello schema in PDF con il cartiglio.
+    Sheet,
 }
 
 /// Lo strumento attivo nell'editor.
@@ -307,6 +312,18 @@ pub enum Message {
     Save,
     SavedTo(Option<PathBuf>),
     Export(ExportKind),
+    /// "Esporta" su un grafico: chiede dove salvarlo.
+    ExportChart(export::ChartJob),
+    ChartExportedTo(export::ChartJob, Option<PathBuf>),
+    /// I campi della finestra "Esporta in PDF".
+    Sheet(export::dialog::SheetMsg),
+    /// Apre la finestra "Esporta in PDF".
+    OpenSheetDialog,
+    ExportSheetPdf,
+    SheetPdfTo(Option<PathBuf>),
+    /// La documentazione di progetto in PDF.
+    ExportDocsPdf,
+    DocsPdfTo(Option<PathBuf>),
     ExportedTo(ExportKind, Option<PathBuf>),
     LoadExample(usize),
     InsertTemplate(usize),
@@ -346,6 +363,7 @@ pub enum Message {
     Rf(rf::Msg),
     Power(power::Msg),
     Plant(plant::Msg),
+    Install(install::Msg),
     Dsp(dsp::Msg),
 }
 
@@ -415,6 +433,7 @@ pub struct App {
     rf: rf::RfState,
     power: power::PowerState,
     plant: plant::PlantState,
+    install: install::InstallState,
     dsp: dsp::DspState,
 }
 
@@ -528,6 +547,7 @@ impl App {
             rf: rf::RfState::default(),
             power: power::PowerState::default(),
             plant: plant::PlantState::default(),
+            install: install::InstallState::default(),
             dsp: dsp::DspState::default(),
         };
         // ELECTRON_TEMA=chiaro|scuro sceglie il tema senza toccare le preferenze.
@@ -544,6 +564,7 @@ impl App {
             Ok("benvenuto") => app.overlay = Some(Overlay::Welcome),
             Ok("scorciatoie") => app.overlay = Some(Overlay::Shortcuts),
             Ok("no") => app.overlay = None,
+            Ok("pdf") => app.overlay = Some(Overlay::Sheet),
             _ => {}
         }
         // ELECTRON_ESEMPIO=n apre l'esempio n all'avvio (utile per prove e schermate).
@@ -664,6 +685,19 @@ impl App {
         }
         // ELECTRON_AREA=impianti apre gli impianti; ELECTRON_IMPIANTI=n sceglie lo strumento
         // (0 protezioni, 1 linee, 2 differenziale), ELECTRON_IMPIANTI_ESEMPIO=n l'esempio.
+        // ELECTRON_AREA=schemi apre lo schema del quadro; ELECTRON_SCHEMA_ESEMPIO=n sceglie
+        // il quadro e ELECTRON_SCHEMA_CIRCUITO=n il circuito.
+        if area == "schemi" {
+            app.workspace = Workspace::Install;
+            app.overlay = None;
+            let n = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok());
+            if let Some(e) = n("ELECTRON_SCHEMA_ESEMPIO") {
+                app.install.update(install::example(e));
+            }
+            if let Some(c) = n("ELECTRON_SCHEMA_CIRCUITO") {
+                app.install.update(install::Msg::Select(c));
+            }
+        }
         if area == "impianti" {
             app.workspace = Workspace::Plant;
             app.overlay = None;
@@ -799,25 +833,7 @@ impl App {
 
     /// Quanti collegamenti arrivano in ogni punto (terminali, estremi e tratti dei fili).
     pub fn connection_counts(&self) -> BTreeMap<GridPoint, usize> {
-        let mut counts: BTreeMap<GridPoint, usize> = BTreeMap::new();
-        for c in &self.schematic.components {
-            for p in c.pins() {
-                *counts.entry(p).or_default() += 1;
-            }
-        }
-        for w in &self.schematic.wires {
-            *counts.entry(w.a).or_default() += 1;
-            *counts.entry(w.b).or_default() += 1;
-        }
-        let points: Vec<GridPoint> = counts.keys().copied().collect();
-        for w in &self.schematic.wires {
-            for &p in &points {
-                if p != w.a && p != w.b && w.contains(p) {
-                    *counts.entry(p).or_default() += 2;
-                }
-            }
-        }
-        counts
+        self.schematic.connection_counts()
     }
 
     /// La corrente che entra dal primo terminale di un componente (per un diodo, quella
@@ -1430,6 +1446,7 @@ impl App {
                     Workspace::Rf => &["smith", "lna", "spettro-rf", "antenne"],
                     Workspace::Power => &["fasori", "trifase", "trasformatore", "motori"],
                     Workspace::Plant => &["impianti"],
+                    Workspace::Install => &["schemi", "impianti"],
                     Workspace::Dsp => dsp::SHEETS,
                 };
                 if w != Workspace::Schema
@@ -1442,6 +1459,7 @@ impl App {
             Message::Rf(m) => return self.rf.update(m),
             Message::Power(m) => self.power.update(m),
             Message::Plant(m) => self.plant.update(m),
+            Message::Install(m) => self.install.update(m),
             Message::Dsp(m) => return self.dsp.update(m),
             Message::SelectTool(tool) => {
                 self.tool = tool;
@@ -1727,6 +1745,101 @@ impl App {
                     );
                 }
             }
+            Message::ExportChart(job) => return export::ask_path(job),
+            Message::ChartExportedTo(job, Some(path)) => {
+                self.status = Some(export::save_chart(&job, &path, &self.theme()));
+            }
+            Message::ChartExportedTo(_, None) => {}
+            Message::Sheet(m) => export::dialog::update(&mut self.schematic.title_block, m),
+            Message::OpenSheetDialog => {
+                let tb = &mut self.schematic.title_block;
+                if tb.date.is_empty() {
+                    tb.date = export::dialog::today();
+                }
+                if tb.title.is_empty() {
+                    if let Some(stem) = self.file.as_ref().and_then(|p| p.file_stem()) {
+                        tb.title = stem.to_string_lossy().into_owned();
+                    }
+                }
+                self.overlay = Some(Overlay::Sheet);
+            }
+            Message::ExportSheetPdf => {
+                let name = self
+                    .file
+                    .as_ref()
+                    .and_then(|p| p.file_stem())
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "schema".into());
+                return Task::perform(
+                    async move {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("Documento PDF", &["pdf"])
+                            .set_file_name(format!("{name}.pdf"))
+                            .save_file()
+                            .await
+                            .map(|h| h.path().to_path_buf())
+                    },
+                    Message::SheetPdfTo,
+                );
+            }
+            Message::SheetPdfTo(Some(mut path)) => {
+                if path.extension().is_none() {
+                    path.set_extension("pdf");
+                }
+                self.status = Some(
+                    match export::schematic::pdf(&self.schematic)
+                        .and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string()))
+                    {
+                        Ok(()) => {
+                            self.overlay = None;
+                            format!("Schema in PDF salvato in {}", path.display())
+                        }
+                        Err(e) => e,
+                    },
+                );
+            }
+            Message::SheetPdfTo(None) => {}
+            Message::ExportDocsPdf => {
+                let name = self
+                    .file
+                    .as_ref()
+                    .and_then(|p| p.file_stem())
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "progetto".into());
+                return Task::perform(
+                    async move {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("Documento PDF", &["pdf"])
+                            .set_file_name(format!("{name}-documentazione.pdf"))
+                            .save_file()
+                            .await
+                            .map(|h| h.path().to_path_buf())
+                    },
+                    Message::DocsPdfTo,
+                );
+            }
+            Message::DocsPdfTo(Some(mut path)) => {
+                if path.extension().is_none() {
+                    path.set_extension("pdf");
+                }
+                let file = self
+                    .file
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|s| s.to_string_lossy().into_owned());
+                self.status = Some(
+                    match export::report::pdf(&self.schematic, self.figures(), file.as_deref())
+                        .and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string()))
+                    {
+                        Ok(()) => {
+                            self.overlay = None;
+                            format!("Documentazione salvata in {}", path.display())
+                        }
+                        Err(e) => e,
+                    },
+                );
+            }
+            Message::DocsPdfTo(None) => {}
             Message::Export(kind) => {
                 let stem = self
                     .file
@@ -1949,6 +2062,13 @@ impl App {
         let overlay = match self.overlay {
             Some(Overlay::Welcome) => Some(help::welcome(self.prefs.welcome)),
             Some(Overlay::Shortcuts) => Some(help::shortcuts()),
+            Some(Overlay::Sheet) => Some(help::modal(
+                export::dialog::view(
+                    &self.schematic.title_block,
+                    export::schematic::sheet_count(&self.schematic),
+                ),
+                Message::ShowOverlay(None),
+            )),
             None => self.view_dialog(),
         };
         match overlay {
@@ -1960,7 +2080,13 @@ impl App {
     /// Le aree di progetto (RF ed elettrotecnica): campi a sinistra, grafici al centro e
     /// risultati a destra.
     fn view_rf(&self) -> Element<'_, Message> {
-        let (left, center, results) = if self.workspace == Workspace::Dsp {
+        let (left, center, results) = if self.workspace == Workspace::Install {
+            (
+                self.install.view_left(),
+                self.install.view_center(),
+                self.install.view_results(),
+            )
+        } else if self.workspace == Workspace::Dsp {
             (
                 self.dsp.view_left(),
                 self.dsp.view_center(),
@@ -2018,7 +2144,7 @@ impl App {
                 iced::widget::stack![main, help::welcome(self.prefs.welcome)].into()
             }
             Some(Overlay::Shortcuts) => iced::widget::stack![main, help::shortcuts()].into(),
-            None => main,
+            _ => main,
         }
     }
 
@@ -2052,6 +2178,7 @@ impl App {
                 tab("RF", icons::Glyph::Antenna, Workspace::Rf),
                 tab("Elettrotecnica", icons::Glyph::Sine, Workspace::Power),
                 tab("Impianti", icons::Glyph::Breaker, Workspace::Plant),
+                tab("Schemi", icons::Glyph::Sheet, Workspace::Install),
                 tab("Segnali", icons::Glyph::Wave, Workspace::Dsp),
             ]
             .spacing(2),
@@ -2126,6 +2253,14 @@ impl App {
                 None,
                 Some("Esporta l'elenco dei componenti da comprare (CSV)."),
                 Some(Message::Export(ExportKind::Bom)),
+                false,
+            ),
+            tb(
+                G::Sheet,
+                "Esporta in PDF",
+                None,
+                Some("Lo schema su foglio A4/A3 con cornice e cartiglio."),
+                Some(Message::OpenSheetDialog),
                 false,
             ),
             tb(
@@ -2255,6 +2390,7 @@ impl App {
                 self.view_workspace_switch(),
                 space::horizontal(),
                 text(match (self.workspace, self.power.tool()) {
+                    (Workspace::Install, _) => "Schemi · quadro e schema unifilare",
                     (Workspace::Dsp, _) => self.dsp.title(),
                     (Workspace::Plant, _) => match self.plant.tool() {
                         plant::PlantTool::Protections => "Impianti · protezioni e selettività",
@@ -2625,8 +2761,14 @@ impl App {
         if self.workspace != Workspace::Schema {
             let power = self.workspace == Workspace::Power;
             let plant = self.workspace == Workspace::Plant;
+            let install = self.workspace == Workspace::Install;
             let dsp = self.workspace == Workspace::Dsp;
             let hint = match (power, self.power.tool()) {
+                _ if install => Some(
+                    "Clic su una colonna per scegliere il circuito · rotella per ingrandire, \
+                     trascina per spostare, tasto destro per il foglio intero · in rosso le \
+                     verifiche non superate",
+                ),
                 _ if dsp => Some(self.dsp.hint()),
                 _ if plant => Some(match self.plant.tool() {
                     plant::PlantTool::Protections => {
@@ -2680,7 +2822,9 @@ impl App {
                 .size(theme::TEXT_XS)
                 .style(theme::text_secondary),
                 space::horizontal(),
-                text(if plant {
+                text(if install {
+                    "Simboli IEC 60617 · verifiche CEI 64-8 · fogli A3"
+                } else if plant {
                     "Rete 230/400 V, cavi in rame, curve tipiche da catalogo"
                 } else if power {
                     "Regime sinusoidale, generatore simmetrico e linee ideali"
@@ -3345,34 +3489,8 @@ impl App {
             .collect()
     }
 
-    fn view_fft(&self) -> Element<'_, Message> {
-        let controls = row![
-            text("Spettro delle tracce dell'oscilloscopio").size(theme::TEXT_MD),
-            checkbox(self.fft_steady)
-                .label("solo la seconda metà (regime)")
-                .on_toggle(Message::FftSteady)
-                .text_size(theme::TEXT_SM),
-            space::horizontal(),
-            text("Durata")
-                .size(theme::TEXT_SM)
-                .style(theme::text_secondary),
-            text_input("10m", &self.t_stop)
-                .on_input(Message::TStop)
-                .style(theme::input(true))
-                .on_submit(Message::RunTransient)
-                .width(70)
-                .padding(4),
-            text("s").size(theme::TEXT_SM).style(theme::text_secondary),
-            widgets::labeled_button(
-                icons::Glyph::Play,
-                "Simula",
-                icons::Tone::OnAccent,
-                Some(Message::RunTransient),
-                theme::primary
-            ),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center);
+    /// Il grafico mostrato da `view_fft`, usato anche dalla documentazione.
+    pub fn fft_chart(&self) -> plot::Chart {
         let mut chart = plot::Chart {
             x: Vec::new(),
             x_log: true,
@@ -3421,53 +3539,45 @@ impl App {
                 chart.header += "   (THD: servono più periodi, allunga la durata)";
             }
         }
-        column![controls, canvas(chart).width(Length::Fill).height(230)]
+        chart
+    }
+
+    fn view_fft(&self) -> Element<'_, Message> {
+        let controls = row![
+            text("Spettro delle tracce dell'oscilloscopio").size(theme::TEXT_MD),
+            checkbox(self.fft_steady)
+                .label("solo la seconda metà (regime)")
+                .on_toggle(Message::FftSteady)
+                .text_size(theme::TEXT_SM),
+            space::horizontal(),
+            text("Durata")
+                .size(theme::TEXT_SM)
+                .style(theme::text_secondary),
+            text_input("10m", &self.t_stop)
+                .on_input(Message::TStop)
+                .style(theme::input(true))
+                .on_submit(Message::RunTransient)
+                .width(70)
+                .padding(4),
+            text("s").size(theme::TEXT_SM).style(theme::text_secondary),
+            widgets::labeled_button(
+                icons::Glyph::Play,
+                "Simula",
+                icons::Tone::OnAccent,
+                Some(Message::RunTransient),
+                theme::primary
+            ),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+        let chart = self.fft_chart();
+        column![controls, export::chart(chart, "fft", Length::Fill, 230)]
             .spacing(6)
             .into()
     }
 
-    fn view_bode(&self) -> Element<'_, Message> {
-        let sources = self.sources();
-        let current = self
-            .bode_input()
-            .and_then(|id| sources.iter().find(|s| s.id == id).cloned());
-        let controls = row![
-            text("Ingresso")
-                .size(theme::TEXT_SM)
-                .style(theme::text_secondary),
-            pick_list(sources, current, Message::BodeSource)
-                .text_size(13)
-                .padding(4),
-            text("da").size(theme::TEXT_SM).style(theme::text_secondary),
-            text_input("10", &self.f_start)
-                .on_input(Message::FStart)
-                .style(theme::input(true))
-                .on_submit(Message::RunBode)
-                .width(70)
-                .padding(4),
-            text("a").size(theme::TEXT_SM).style(theme::text_secondary),
-            text_input("1M", &self.f_stop)
-                .on_input(Message::FStop)
-                .style(theme::input(true))
-                .on_submit(Message::RunBode)
-                .width(70)
-                .padding(4),
-            text("Hz").size(theme::TEXT_SM).style(theme::text_secondary),
-            widgets::labeled_button(
-                icons::Glyph::Play,
-                "Calcola",
-                icons::Tone::OnAccent,
-                Some(Message::RunBode),
-                theme::primary
-            ),
-            space::horizontal(),
-            checkbox(self.bode_impedance)
-                .label("Impedenza vista dal generatore")
-                .on_toggle(Message::BodeImpedance)
-                .text_size(theme::TEXT_SM),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
+    /// Il grafico mostrato da `view_bode`, usato anche dalla documentazione.
+    pub fn bode_chart(&self) -> plot::Chart {
         let mut chart = plot::Chart {
             x: Vec::new(),
             x_log: true,
@@ -3581,9 +3691,90 @@ impl App {
             }
             chart.header = notes.join("   ");
         }
-        column![controls, canvas(chart).width(Length::Fill).height(230)]
+        chart
+    }
+
+    fn view_bode(&self) -> Element<'_, Message> {
+        let sources = self.sources();
+        let current = self
+            .bode_input()
+            .and_then(|id| sources.iter().find(|s| s.id == id).cloned());
+        let controls = row![
+            text("Ingresso")
+                .size(theme::TEXT_SM)
+                .style(theme::text_secondary),
+            pick_list(sources, current, Message::BodeSource)
+                .text_size(13)
+                .padding(4),
+            text("da").size(theme::TEXT_SM).style(theme::text_secondary),
+            text_input("10", &self.f_start)
+                .on_input(Message::FStart)
+                .style(theme::input(true))
+                .on_submit(Message::RunBode)
+                .width(70)
+                .padding(4),
+            text("a").size(theme::TEXT_SM).style(theme::text_secondary),
+            text_input("1M", &self.f_stop)
+                .on_input(Message::FStop)
+                .style(theme::input(true))
+                .on_submit(Message::RunBode)
+                .width(70)
+                .padding(4),
+            text("Hz").size(theme::TEXT_SM).style(theme::text_secondary),
+            widgets::labeled_button(
+                icons::Glyph::Play,
+                "Calcola",
+                icons::Tone::OnAccent,
+                Some(Message::RunBode),
+                theme::primary
+            ),
+            space::horizontal(),
+            checkbox(self.bode_impedance)
+                .label("Impedenza vista dal generatore")
+                .on_toggle(Message::BodeImpedance)
+                .text_size(theme::TEXT_SM),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let chart = self.bode_chart();
+        column![controls, export::chart(chart, "bode", Length::Fill, 230)]
             .spacing(6)
             .into()
+    }
+
+    /// Il grafico mostrato da `view_sweep`, usato anche dalla documentazione.
+    pub fn sweep_chart(&self) -> plot::Chart {
+        let mut chart = plot::Chart {
+            x: Vec::new(),
+            x_log: false,
+            x_unit: "",
+            y_unit: "V",
+            y2_unit: "",
+            series: Vec::new(),
+            header: String::new(),
+            hint: match &self.sweep {
+                Some(Err(e)) => e.clone(),
+                _ => "Seleziona un componente, scegli il parametro da far variare e premi \
+                      Avvia: il grafico mostra la tensione delle sonde (P) in continua."
+                    .into(),
+            },
+        };
+        if let Some(Ok(r)) = &self.sweep {
+            chart.x = r.sweep.values.clone();
+            chart.x_log = r.log;
+            chart.x_unit = r.unit;
+            chart.header = format!("Tensione delle sonde al variare di: {}", r.title);
+            for (ch, values) in r.sweep.voltages.iter().enumerate() {
+                chart.series.push(plot::Series {
+                    label: format!("CH{}", ch + 1),
+                    values: values.clone(),
+                    color: theme::CHANNELS[ch],
+                    right_axis: false,
+                    dashed: false,
+                });
+            }
+        }
+        chart
     }
 
     fn view_sweep(&self) -> Element<'_, Message> {
@@ -3643,39 +3834,89 @@ impl App {
         ]
         .spacing(8)
         .align_y(Alignment::Center);
-        let mut chart = plot::Chart {
-            x: Vec::new(),
-            x_log: false,
-            x_unit: "",
-            y_unit: "V",
-            y2_unit: "",
-            series: Vec::new(),
-            header: String::new(),
-            hint: match &self.sweep {
-                Some(Err(e)) => e.clone(),
-                _ => "Seleziona un componente, scegli il parametro da far variare e premi \
-                      Avvia: il grafico mostra la tensione delle sonde (P) in continua."
-                    .into(),
-            },
+        let chart = self.sweep_chart();
+        column![
+            controls,
+            export::chart(chart, "sweep-dc", Length::Fill, 230)
+        ]
+        .spacing(6)
+        .into()
+    }
+
+    /// I grafici delle analisi eseguite, per la documentazione.
+    fn figures(&self) -> Vec<export::report::Figure> {
+        use export::report::{Figure, FIGURE_SIZE};
+        let theme = self.theme();
+        let mut out = Vec::new();
+        let mut add = |title: &str, p: &dyn export::Paint, caption: String| {
+            out.push(Figure {
+                title: title.into(),
+                drawing: export::record(FIGURE_SIZE, |r, b| p.paint_to(r, b, &theme)),
+                caption,
+            });
         };
-        if let Some(Ok(r)) = &self.sweep {
-            chart.x = r.sweep.values.clone();
-            chart.x_log = r.log;
-            chart.x_unit = r.unit;
-            chart.header = format!("Tensione delle sonde al variare di: {}", r.title);
-            for (ch, values) in r.sweep.voltages.iter().enumerate() {
-                chart.series.push(plot::Series {
-                    label: format!("CH{}", ch + 1),
-                    values: values.clone(),
-                    color: theme::CHANNELS[ch],
-                    right_axis: false,
-                    dashed: false,
-                });
+        let (time, traces) = self.scope_traces();
+        if !traces.is_empty() && time.len() > 1 {
+            let caption = traces
+                .iter()
+                .filter_map(|tr| {
+                    let m = analysis::measure(time, &tr.values, 0.5)?;
+                    Some(format!(
+                        "{}: media {}, RMS {}, picco-picco {}",
+                        tr.label,
+                        format_si(m.mean, "V"),
+                        format_si(m.rms, "V"),
+                        format_si(m.max - m.min, "V")
+                    ))
+                })
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let caption = format!(
+                "Transitorio di {}. Misure sulla seconda metà (a regime). {caption}",
+                format_si(time[time.len() - 1] - time[0], "s")
+            );
+            add(
+                "Oscilloscopio",
+                &scope::Scope {
+                    time: time.to_vec(),
+                    traces,
+                },
+                caption,
+            );
+        }
+        for (title, chart) in [
+            ("Spettro (FFT)", self.fft_chart()),
+            ("Diagramma di Bode", self.bode_chart()),
+            ("Sweep DC", self.sweep_chart()),
+        ] {
+            if !chart.series.is_empty() && chart.x.len() > 1 {
+                let caption = chart.header.clone();
+                add(title, &chart, caption);
             }
         }
-        column![controls, canvas(chart).width(Length::Fill).height(230)]
-            .spacing(6)
-            .into()
+        out
+    }
+
+    /// Tempi e tracce dell'oscilloscopio, usati anche dalla documentazione.
+    pub fn scope_traces(&self) -> (&[f64], Vec<scope::Trace>) {
+        match &self.transient {
+            Some(Ok((n, t))) => (
+                &t.time,
+                self.probes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(ch, &p)| {
+                        let node = Self::node_in(n, &self.schematic, p)?;
+                        Some(scope::Trace {
+                            label: format!("CH{} ({}, {})", ch + 1, p.x, p.y),
+                            values: t.voltage_trace(node),
+                            color: theme::CHANNELS[ch],
+                        })
+                    })
+                    .collect(),
+            ),
+            _ => (&[], Vec::new()),
+        }
     }
 
     fn view_scope(&self) -> Element<'_, Message> {
@@ -3718,24 +3959,7 @@ impl App {
         .spacing(8)
         .align_y(Alignment::Center);
 
-        let (time, traces): (&[f64], Vec<scope::Trace>) = match &self.transient {
-            Some(Ok((n, t))) => (
-                &t.time,
-                self.probes
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(ch, &p)| {
-                        let node = Self::node_in(n, &self.schematic, p)?;
-                        Some(scope::Trace {
-                            label: format!("CH{} ({}, {})", ch + 1, p.x, p.y),
-                            values: t.voltage_trace(node),
-                            color: theme::CHANNELS[ch],
-                        })
-                    })
-                    .collect(),
-            ),
-            _ => (&[], Vec::new()),
-        };
+        let (time, traces) = self.scope_traces();
         // Misure automatiche sulla seconda metà (a regime), come negli oscilloscopi veri.
         let mut readings = row![].spacing(18);
         for tr in &traces {
@@ -3754,9 +3978,15 @@ impl App {
                 );
             }
         }
-        let plot = canvas(scope::Scope { time, traces })
-            .width(Length::Fill)
-            .height(230);
+        let plot = export::chart(
+            scope::Scope {
+                time: time.to_vec(),
+                traces,
+            },
+            "oscilloscopio",
+            Length::Fill,
+            230,
+        );
         column![
             controls,
             container(column![plot, container(readings).padding([2, 8])].spacing(4))

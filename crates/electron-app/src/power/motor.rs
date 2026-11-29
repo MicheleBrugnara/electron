@@ -1,7 +1,7 @@
 //! Motori: asincrono trifase e in corrente continua, con le curve coppia-velocità, il
 //! carico, l'avviamento (diretto, stella-triangolo, inverter) e il punto di lavoro.
 
-use iced::widget::{canvas, checkbox, column, container, pick_list, row, space, text, Column};
+use iced::widget::{checkbox, column, container, pick_list, row, space, text, Column};
 use iced::{Alignment, Color, Element, Length};
 
 use electron_core::units::format_si;
@@ -546,18 +546,28 @@ impl MotorState {
         .align_y(Alignment::Center);
         column![
             container(toolbar).padding([8, 12]),
-            container(canvas(top).width(Length::Fill).height(Length::Fill))
-                .padding(iced::Padding {
-                    top: 0.0,
-                    right: 12.0,
-                    bottom: 8.0,
-                    left: 12.0
-                })
-                .height(Length::Fill),
+            container(crate::export::chart(
+                top,
+                "motore-caratteristica",
+                Length::Fill,
+                Length::Fill
+            ))
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 12.0,
+                bottom: 8.0,
+                left: 12.0
+            })
+            .height(Length::Fill),
             widgets::hrule(),
-            container(canvas(bottom).width(Length::Fill).height(210))
-                .padding([8, 12])
-                .style(theme::panel),
+            container(crate::export::chart(
+                bottom,
+                "motore-curve",
+                Length::Fill,
+                210
+            ))
+            .padding([8, 12])
+            .style(theme::panel),
         ]
         .into()
     }

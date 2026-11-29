@@ -10,6 +10,7 @@ pub mod export;
 pub mod file;
 pub mod netlist;
 pub mod schematic;
+pub mod titleblock;
 pub mod units;
 
 pub use component::{
@@ -19,3 +20,4 @@ pub use component::{
 };
 pub use netlist::{Element, Netlist, NetlistError, NodeId, GROUND};
 pub use schematic::{Component, ComponentId, Point, Rotation, Schematic, Wire};
+pub use titleblock::TitleBlock;

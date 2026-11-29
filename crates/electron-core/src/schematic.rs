@@ -167,11 +167,38 @@ pub struct Schematic {
     pub wires: Vec<Wire>,
     #[serde(default)]
     next_id: u32,
+    /// Il cartiglio (titolo, autore, revisione...) per i disegni in PDF.
+    #[serde(default)]
+    pub title_block: crate::TitleBlock,
 }
 
 impl Schematic {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Quanti collegamenti arrivano in ogni punto (terminali, estremi e tratti dei fili):
+    /// tre o più fanno una giunzione, uno solo un terminale scollegato.
+    pub fn connection_counts(&self) -> std::collections::BTreeMap<Point, usize> {
+        let mut counts: std::collections::BTreeMap<Point, usize> = Default::default();
+        for c in &self.components {
+            for p in c.pins() {
+                *counts.entry(p).or_default() += 1;
+            }
+        }
+        for w in &self.wires {
+            *counts.entry(w.a).or_default() += 1;
+            *counts.entry(w.b).or_default() += 1;
+        }
+        let points: Vec<Point> = counts.keys().copied().collect();
+        for w in &self.wires {
+            for &p in &points {
+                if p != w.a && p != w.b && w.contains(p) {
+                    *counts.entry(p).or_default() += 2;
+                }
+            }
+        }
+        counts
     }
 
     /// Aggiunge un componente con un nome automatico (R1, R2, ...) e ne restituisce l'id.
