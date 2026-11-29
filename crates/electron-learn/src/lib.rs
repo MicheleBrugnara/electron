@@ -165,6 +165,16 @@ pub const SHEETS: &[Sheet] = &[
         body: include_str!("../schede/rf.md"),
     },
     Sheet {
+        id: "fasori",
+        title: "Fasori, potenze e rifasamento",
+        body: include_str!("../schede/fasori.md"),
+    },
+    Sheet {
+        id: "trifase",
+        title: "Sistemi trifase",
+        body: include_str!("../schede/trifase.md"),
+    },
+    Sheet {
         id: "smith",
         title: "La carta di Smith",
         body: include_str!("../schede/smith.md"),

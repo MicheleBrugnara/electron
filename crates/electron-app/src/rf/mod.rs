@@ -168,12 +168,12 @@ impl Default for RfState {
 }
 
 /// Un numero positivo con prefisso SI.
-pub(super) fn positive(s: &str) -> Option<f64> {
+pub(crate) fn positive(s: &str) -> Option<f64> {
     parse_si(s).filter(|v| *v > 0.0 && v.is_finite())
 }
 
 /// Un numero qualsiasi (anche negativo) con prefisso SI.
-pub(super) fn number(s: &str) -> Option<f64> {
+pub(crate) fn number(s: &str) -> Option<f64> {
     let t = s.trim().replace('−', "-");
     match t.strip_prefix('-') {
         Some(rest) => parse_si(rest).map(|v| -v),
@@ -184,7 +184,7 @@ pub(super) fn number(s: &str) -> Option<f64> {
 
 /// Il valore scritto in un campo, con il prefisso SI ma senza unità, con abbastanza cifre
 /// da non perdere precisione (2.4835G, non 2,48G).
-pub(super) fn field(v: f64) -> String {
+pub(crate) fn field(v: f64) -> String {
     if v == 0.0 || !v.is_finite() {
         return "0".into();
     }
@@ -1033,7 +1033,7 @@ impl RfState {
 }
 
 /// Linguette affiancate su uno sfondo comune.
-pub(super) fn segmented(items: Vec<Element<'_, Message>>) -> Element<'_, Message> {
+pub(crate) fn segmented(items: Vec<Element<'_, Message>>) -> Element<'_, Message> {
     container(iced::widget::Row::from_vec(items).spacing(2))
         .padding(3)
         .width(Length::Fill)
@@ -1046,7 +1046,7 @@ pub(super) fn segmented(items: Vec<Element<'_, Message>>) -> Element<'_, Message
 }
 
 /// Barra di scorrimento sottile, come nella tavolozza.
-pub(super) fn thin<'a>(
+pub(crate) fn thin<'a>(
     s: scrollable::Scrollable<'a, Message>,
 ) -> scrollable::Scrollable<'a, Message> {
     s.height(Length::Fill)
