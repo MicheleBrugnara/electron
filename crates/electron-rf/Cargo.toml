@@ -1,0 +1,9 @@
+[package]
+name = "electron-rf"
+description = "Calcoli a radiofrequenza di ElectrON: carta di Smith, adattamento, parametri S"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]

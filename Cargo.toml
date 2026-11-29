@@ -12,6 +12,7 @@ publish = false
 electron-core = { path = "crates/electron-core" }
 electron-sim = { path = "crates/electron-sim" }
 electron-learn = { path = "crates/electron-learn" }
+electron-rf = { path = "crates/electron-rf" }
 serde = { version = "1", features = ["derive"] }
 ron = "0.12"
 thiserror = "2"

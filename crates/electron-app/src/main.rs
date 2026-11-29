@@ -10,6 +10,7 @@ mod icons;
 mod parts;
 mod plot;
 mod prefs;
+mod rf;
 mod scope;
 mod symbols;
 mod templates;
@@ -79,6 +80,13 @@ pub enum LeftTab {
     Parts,
     Templates,
     Examples,
+}
+
+/// L'area di lavoro: lo schema del circuito oppure gli strumenti di progetto RF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Workspace {
+    Schema,
+    Rf,
 }
 
 /// Le finestre sovrapposte dell'aiuto.
@@ -327,6 +335,8 @@ pub enum Message {
     ToggleInstruments,
     /// Apre o chiude l'interruttore selezionato.
     ToggleSwitch,
+    ShowWorkspace(Workspace),
+    Rf(rf::Msg),
 }
 
 pub struct App {
@@ -391,6 +401,8 @@ pub struct App {
     /// Interruttore già selezionato su cui si è premuto: se non si trascina, il rilascio
     /// lo commuta.
     press_toggle: Option<ComponentId>,
+    workspace: Workspace,
+    rf: rf::RfState,
 }
 
 /// I fili com'erano all'inizio di un trascinamento e, per quelli collegati al componente,
@@ -499,6 +511,8 @@ impl App {
             overlay: None,
             show_instruments: true,
             press_toggle: None,
+            workspace: Workspace::Schema,
+            rf: rf::RfState::default(),
         };
         // ELECTRON_TEMA=chiaro|scuro sceglie il tema senza toccare le preferenze.
         match std::env::var("ELECTRON_TEMA").as_deref() {
@@ -560,6 +574,18 @@ impl App {
         }
         if let Ok(q) = std::env::var("ELECTRON_CERCA") {
             app.search = q;
+        }
+        // ELECTRON_AREA=rf apre l'area RF (per le schermate); ELECTRON_RF_RETE=n usa la
+        // rete a L numero n con i valori di commercio.
+        if std::env::var("ELECTRON_AREA").as_deref() == Ok("rf") {
+            app.workspace = Workspace::Rf;
+            app.overlay = None;
+            if let Some(n) = std::env::var("ELECTRON_RF_RETE")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+            {
+                app.rf.update(rf::Msg::Use(n, true));
+            }
         }
         // L'esempio aperto all'avvio è il punto di partenza: non si annulla.
         app.history = history::History::new(&app.schematic);
@@ -1261,7 +1287,31 @@ impl App {
         ) {
             self.overlay = None;
         }
+        // Nell'area RF le scorciatoie dello schema non devono toccarlo di nascosto.
+        if self.workspace == Workspace::Rf
+            && matches!(
+                message,
+                Message::SelectTool(_)
+                    | Message::Rotate
+                    | Message::Delete
+                    | Message::Undo
+                    | Message::Redo
+                    | Message::ToggleSwitch
+                    | Message::ToggleCurrents
+                    | Message::FocusSearch
+            )
+        {
+            return Task::none();
+        }
         match message {
+            Message::ShowWorkspace(w) => {
+                self.workspace = w;
+                self.overlay = None;
+                if w == Workspace::Rf && self.panel == Panel::Theory && self.sheet_id != "smith" {
+                    self.panel = Panel::Properties;
+                }
+            }
+            Message::Rf(m) => self.rf.update(m),
             Message::SelectTool(tool) => {
                 self.tool = tool;
                 self.wire_start = None;
@@ -1728,6 +1778,9 @@ impl App {
     // ---- Interfaccia ----
 
     fn view(&self) -> Element<'_, Message> {
+        if self.workspace == Workspace::Rf {
+            return self.view_rf();
+        }
         let right = match self.panel {
             Panel::Properties => self.view_properties(),
             Panel::Theory => self.view_theory(),
@@ -1771,6 +1824,88 @@ impl App {
             Some(o) => iced::widget::stack![main, o].into(),
             None => main,
         }
+    }
+
+    fn view_rf(&self) -> Element<'_, Message> {
+        let right = match self.panel {
+            Panel::Properties => self.right_panel(self.rf.view_results()),
+            Panel::Theory => self.view_theory(),
+        };
+        let vline = || {
+            container(space())
+                .width(1)
+                .height(Length::Fill)
+                .style(theme::divider)
+        };
+        let main: Element<'_, Message> = column![
+            self.view_top_bar(),
+            widgets::hrule(),
+            row![
+                self.rf.view_left(),
+                vline(),
+                container(self.rf.view_center())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(theme::panel),
+                vline(),
+                right
+            ]
+            .height(Length::Fill),
+            widgets::hrule(),
+            self.view_status_bar(),
+        ]
+        .into();
+        match self.overlay {
+            Some(Overlay::Welcome) => {
+                iced::widget::stack![main, help::welcome(self.prefs.welcome)].into()
+            }
+            Some(Overlay::Shortcuts) => iced::widget::stack![main, help::shortcuts()].into(),
+            None => main,
+        }
+    }
+
+    /// Il selettore tra lo schema e l'area RF.
+    fn view_workspace_switch(&self) -> Element<'_, Message> {
+        let tab = |label: &'static str, glyph, w: Workspace| {
+            let active = self.workspace == w;
+            button(
+                row![
+                    icons::icon(
+                        glyph,
+                        14.0,
+                        if active {
+                            icons::Tone::Accent
+                        } else {
+                            icons::Tone::Normal
+                        }
+                    ),
+                    text(label).size(theme::TEXT_SM).font(theme::SANS_MEDIUM)
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 10])
+            .style(theme::tab(active))
+            .on_press(Message::ShowWorkspace(w))
+        };
+        container(
+            row![
+                tab("Schema", icons::Glyph::Wire, Workspace::Schema),
+                tab("RF", icons::Glyph::Antenna, Workspace::Rf),
+            ]
+            .spacing(2),
+        )
+        .padding(3)
+        .style(|th: &Theme| {
+            container::Style::default()
+                .background(theme::tokens(th).panel)
+                .border(
+                    iced::border::rounded(theme::RADIUS_MD + 2.0)
+                        .width(1)
+                        .color(theme::tokens(th).border),
+                )
+        })
+        .into()
     }
 
     fn view_top_bar(&self) -> Element<'_, Message> {
@@ -1901,7 +2036,7 @@ impl App {
                 false,
             ),
         ]);
-        let view = group(vec![
+        let currents = (self.workspace == Workspace::Schema).then(|| {
             tb(
                 G::Currents,
                 "Correnti animate",
@@ -1909,59 +2044,82 @@ impl App {
                 Some("I puntini scorrono nel verso della corrente convenzionale."),
                 Some(Message::ToggleCurrents),
                 self.show_currents,
-            ),
-            tb(
-                if self.prefs.dark { G::Sun } else { G::Moon },
-                if self.prefs.dark {
-                    "Tema chiaro"
-                } else {
-                    "Tema scuro"
-                },
-                None,
-                None,
-                Some(Message::ToggleTheme),
-                false,
-            ),
-            tb(
-                G::Keyboard,
-                "Scorciatoie da tastiera",
-                Some("F1"),
-                None,
-                Some(Message::ShowOverlay(Some(Overlay::Shortcuts))),
-                false,
-            ),
-            tb(
-                G::Help,
-                "Guida rapida",
-                None,
-                Some("Come si usa ElectrON in quattro passi."),
-                Some(Message::ShowOverlay(Some(Overlay::Welcome))),
-                false,
-            ),
-        ]);
+            )
+        });
+        let view = group(
+            currents
+                .into_iter()
+                .chain(vec![
+                    tb(
+                        if self.prefs.dark { G::Sun } else { G::Moon },
+                        if self.prefs.dark {
+                            "Tema chiaro"
+                        } else {
+                            "Tema scuro"
+                        },
+                        None,
+                        None,
+                        Some(Message::ToggleTheme),
+                        false,
+                    ),
+                    tb(
+                        G::Keyboard,
+                        "Scorciatoie da tastiera",
+                        Some("F1"),
+                        None,
+                        Some(Message::ShowOverlay(Some(Overlay::Shortcuts))),
+                        false,
+                    ),
+                    tb(
+                        G::Help,
+                        "Guida rapida",
+                        None,
+                        Some("Come si usa ElectrON in quattro passi."),
+                        Some(Message::ShowOverlay(Some(Overlay::Welcome))),
+                        false,
+                    ),
+                ])
+                .collect(),
+        );
         let file_name = self
             .file
             .as_ref()
             .and_then(|p| p.file_stem())
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "Schema senza nome".into());
-        let bar = row![
-            logo,
-            space::horizontal().width(theme::SPACE_LG),
-            file,
-            widgets::vrule(20.0),
-            edit,
-            widgets::vrule(20.0),
-            tools,
-            widgets::vrule(20.0),
-            arrange,
-            space::horizontal(),
-            text(file_name)
-                .size(theme::TEXT_SM)
-                .style(theme::text_secondary),
-            space::horizontal(),
-            view,
-        ]
+        let bar = if self.workspace == Workspace::Rf {
+            row![
+                logo,
+                space::horizontal().width(theme::SPACE_LG),
+                self.view_workspace_switch(),
+                space::horizontal(),
+                text("Progetto RF: carta di Smith e reti di adattamento")
+                    .size(theme::TEXT_SM)
+                    .style(theme::text_secondary),
+                space::horizontal(),
+                view,
+            ]
+        } else {
+            row![
+                logo,
+                space::horizontal().width(theme::SPACE_LG),
+                self.view_workspace_switch(),
+                widgets::vrule(20.0),
+                file,
+                widgets::vrule(20.0),
+                edit,
+                widgets::vrule(20.0),
+                tools,
+                widgets::vrule(20.0),
+                arrange,
+                space::horizontal(),
+                text(file_name)
+                    .size(theme::TEXT_SM)
+                    .style(theme::text_secondary),
+                space::horizontal(),
+                view,
+            ]
+        }
         .spacing(theme::SPACE_SM)
         .align_y(Alignment::Center);
         container(bar)
@@ -2278,6 +2436,27 @@ impl App {
     /// La barra di stato in basso: cosa fa lo strumento attivo, lo stato della simulazione
     /// e l'ultimo messaggio.
     fn view_status_bar(&self) -> Element<'_, Message> {
+        if self.workspace == Workspace::Rf {
+            let bar = row![
+                text(
+                    "Clic sulla carta per spostare il carico · aggiungi elementi dal pannello \
+                     di sinistra · ▲▼ passano al valore di commercio vicino"
+                )
+                .size(theme::TEXT_XS)
+                .style(theme::text_secondary),
+                space::horizontal(),
+                text("Componenti ideali, senza perdite né parassiti")
+                    .size(theme::TEXT_XS)
+                    .style(theme::text_muted),
+            ]
+            .spacing(theme::SPACE_MD)
+            .align_y(Alignment::Center);
+            return container(bar)
+                .padding([5, 12])
+                .width(Length::Fill)
+                .style(theme::toolbar)
+                .into();
+        }
         let hint: String = match self.tool {
             Tool::Select => {
                 "Clic per selezionare · trascina per spostare · doppio clic per i valori · \
@@ -2371,7 +2550,15 @@ impl App {
         };
         container(
             row![
-                tab("Proprietà", icons::Glyph::Info, Panel::Properties),
+                tab(
+                    if self.workspace == Workspace::Rf {
+                        "Risultati"
+                    } else {
+                        "Proprietà"
+                    },
+                    icons::Glyph::Info,
+                    Panel::Properties,
+                ),
                 tab("Teoria", icons::Glyph::Book, Panel::Theory),
             ]
             .spacing(2),
