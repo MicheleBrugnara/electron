@@ -50,6 +50,8 @@ pub enum Glyph {
     Transformer,
     /// Cerchio con la M: il motore.
     Motor,
+    /// Un interruttore modulare con la leva: le protezioni degli impianti.
+    Breaker,
 }
 
 /// Il colore di un'icona.
@@ -513,6 +515,22 @@ pub fn draw(frame: &mut Frame, g: Glyph, k: f32, color: Color, width: f32) {
                 ),
                 frame,
             );
+        }
+        Glyph::Breaker => {
+            s(
+                poly(&[(7.0, 4.0), (17.0, 4.0), (17.0, 20.0), (7.0, 20.0)], true),
+                frame,
+            );
+            s(
+                poly(
+                    &[(10.0, 8.0), (14.0, 8.0), (14.0, 13.0), (10.0, 13.0)],
+                    true,
+                ),
+                frame,
+            );
+            s(poly(&[(12.0, 1.5), (12.0, 4.0)], false), frame);
+            s(poly(&[(12.0, 20.0), (12.0, 22.5)], false), frame);
+            s(poly(&[(10.0, 16.5), (14.0, 16.5)], false), frame);
         }
         Glyph::Info => {
             s(Path::circle(p(12.0, 12.0), 9.0 * k), frame);

@@ -8,6 +8,7 @@ mod help;
 mod history;
 mod icons;
 mod parts;
+mod plant;
 mod plot;
 mod power;
 mod prefs;
@@ -90,6 +91,7 @@ pub enum Workspace {
     Schema,
     Rf,
     Power,
+    Plant,
 }
 
 /// Le finestre sovrapposte dell'aiuto.
@@ -341,6 +343,7 @@ pub enum Message {
     ShowWorkspace(Workspace),
     Rf(rf::Msg),
     Power(power::Msg),
+    Plant(plant::Msg),
 }
 
 pub struct App {
@@ -408,6 +411,7 @@ pub struct App {
     workspace: Workspace,
     rf: rf::RfState,
     power: power::PowerState,
+    plant: plant::PlantState,
 }
 
 /// I fili com'erano all'inizio di un trascinamento e, per quelli collegati al componente,
@@ -519,6 +523,7 @@ impl App {
             workspace: Workspace::Schema,
             rf: rf::RfState::default(),
             power: power::PowerState::default(),
+            plant: plant::PlantState::default(),
         };
         // ELECTRON_TEMA=chiaro|scuro sceglie il tema senza toccare le preferenze.
         match std::env::var("ELECTRON_TEMA").as_deref() {
@@ -650,6 +655,19 @@ impl App {
                 {
                     app.power.update(power::motor_start(n));
                 }
+            }
+        }
+        // ELECTRON_AREA=impianti apre gli impianti; ELECTRON_IMPIANTI=n sceglie lo strumento
+        // (0 protezioni, 1 linee, 2 differenziale), ELECTRON_IMPIANTI_ESEMPIO=n l'esempio.
+        if area == "impianti" {
+            app.workspace = Workspace::Plant;
+            app.overlay = None;
+            let n = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok());
+            if let Some(t) = n("ELECTRON_IMPIANTI") {
+                app.plant.update(plant::tool(t));
+            }
+            if let Some(e) = n("ELECTRON_IMPIANTI_ESEMPIO") {
+                app.plant.update(plant::example(e));
             }
         }
         if area == "monofase" || area == "trifase" {
@@ -1393,6 +1411,7 @@ impl App {
                     Workspace::Schema => &[],
                     Workspace::Rf => &["smith", "lna", "spettro-rf", "antenne"],
                     Workspace::Power => &["fasori", "trifase", "trasformatore", "motori"],
+                    Workspace::Plant => &["impianti"],
                 };
                 if w != Workspace::Schema
                     && self.panel == Panel::Theory
@@ -1403,6 +1422,7 @@ impl App {
             }
             Message::Rf(m) => return self.rf.update(m),
             Message::Power(m) => self.power.update(m),
+            Message::Plant(m) => self.plant.update(m),
             Message::SelectTool(tool) => {
                 self.tool = tool;
                 self.wire_start = None;
@@ -1920,7 +1940,13 @@ impl App {
     /// Le aree di progetto (RF ed elettrotecnica): campi a sinistra, grafici al centro e
     /// risultati a destra.
     fn view_rf(&self) -> Element<'_, Message> {
-        let (left, center, results) = if self.workspace == Workspace::Power {
+        let (left, center, results) = if self.workspace == Workspace::Plant {
+            (
+                self.plant.view_left(),
+                self.plant.view_center(),
+                self.plant.view_results(),
+            )
+        } else if self.workspace == Workspace::Power {
             (
                 self.power.view_left(),
                 self.power.view_center(),
@@ -1999,6 +2025,7 @@ impl App {
                 tab("Schema", icons::Glyph::Wire, Workspace::Schema),
                 tab("RF", icons::Glyph::Antenna, Workspace::Rf),
                 tab("Elettrotecnica", icons::Glyph::Sine, Workspace::Power),
+                tab("Impianti", icons::Glyph::Breaker, Workspace::Plant),
             ]
             .spacing(2),
         )
@@ -2201,6 +2228,11 @@ impl App {
                 self.view_workspace_switch(),
                 space::horizontal(),
                 text(match (self.workspace, self.power.tool()) {
+                    (Workspace::Plant, _) => match self.plant.tool() {
+                        plant::PlantTool::Protections => "Impianti · protezioni e selettività",
+                        plant::PlantTool::Line => "Impianti · dimensionamento delle linee",
+                        plant::PlantTool::Rcd => "Impianti · differenziale e terra",
+                    },
                     (Workspace::Power, power::PowerTool::Single) => {
                         "Elettrotecnica · monofase, potenze e rifasamento"
                     }
@@ -2564,7 +2596,21 @@ impl App {
     fn view_status_bar(&self) -> Element<'_, Message> {
         if self.workspace != Workspace::Schema {
             let power = self.workspace == Workspace::Power;
+            let plant = self.workspace == Workspace::Plant;
             let hint = match (power, self.power.tool()) {
+                _ if plant => Some(match self.plant.tool() {
+                    plant::PlantTool::Protections => {
+                        "Passa sopra il grafico per leggere i tempi · se le fasce non si \
+                         toccano le protezioni sono selettive"
+                    }
+                    plant::PlantTool::Line => {
+                        "Scegli un esempio o scrivi il carico · \"Scegli sezione e protezione\" \
+                         trova la sezione più piccola che passa tutte le verifiche"
+                    }
+                    plant::PlantTool::Rcd => {
+                        "Prova ad alzare RA: oltre 50 V / IΔn le masse possono restare in tensione"
+                    }
+                }),
                 (true, power::PowerTool::Single) => Some(
                     "Passa sopra le punte delle frecce per leggere i fasori · aggiungi i \
                      carichi dal menu a sinistra",
@@ -2604,7 +2650,9 @@ impl App {
                 .size(theme::TEXT_XS)
                 .style(theme::text_secondary),
                 space::horizontal(),
-                text(if power {
+                text(if plant {
+                    "Rete 230/400 V, cavi in rame, curve tipiche da catalogo"
+                } else if power {
                     "Regime sinusoidale, generatore simmetrico e linee ideali"
                 } else {
                     "Componenti ideali, senza perdite né parassiti"
