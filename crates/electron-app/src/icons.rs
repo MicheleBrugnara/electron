@@ -54,6 +54,8 @@ pub enum Glyph {
     Breaker,
     /// Un foglio con il cartiglio in basso a destra: il PDF dello schema.
     Sheet,
+    /// Il linguaggio a contatti del PLC: le due rotaie, un contatto e una bobina.
+    Ladder,
     /// Un segnale campionato (steli sotto una sinusoide): l'area segnali.
     Wave,
 }
@@ -155,6 +157,29 @@ pub fn draw(frame: &mut Frame, g: Glyph, k: f32, color: Color, width: f32) {
     };
     let s = |path: Path, f: &mut Frame| f.stroke(&path, stroke);
     match g {
+        Glyph::Ladder => {
+            s(poly(&[(3.0, 4.0), (3.0, 20.0)], false), frame);
+            s(poly(&[(21.0, 4.0), (21.0, 20.0)], false), frame);
+            s(poly(&[(3.0, 12.0), (7.0, 12.0)], false), frame);
+            s(poly(&[(7.0, 9.0), (7.0, 15.0)], false), frame);
+            s(poly(&[(10.0, 9.0), (10.0, 15.0)], false), frame);
+            s(poly(&[(10.0, 12.0), (13.0, 12.0)], false), frame);
+            s(
+                poly(
+                    &[(14.5, 9.0), (13.5, 10.5), (13.5, 13.5), (14.5, 15.0)],
+                    false,
+                ),
+                frame,
+            );
+            s(
+                poly(
+                    &[(16.5, 9.0), (17.5, 10.5), (17.5, 13.5), (16.5, 15.0)],
+                    false,
+                ),
+                frame,
+            );
+            s(poly(&[(17.5, 12.0), (21.0, 12.0)], false), frame);
+        }
         Glyph::Sheet => {
             s(
                 poly(&[(3.0, 5.0), (21.0, 5.0), (21.0, 19.0), (3.0, 19.0)], true),

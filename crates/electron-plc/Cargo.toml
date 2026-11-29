@@ -1,0 +1,11 @@
+[package]
+name = "electron-plc"
+description = "PLC di ElectrON: programmi ladder (IEC 61131-3), simulazione del ciclo di scansione e disegno"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+electron-core.workspace = true
+electron-doc.workspace = true

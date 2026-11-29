@@ -15,6 +15,7 @@ electron-learn = { path = "crates/electron-learn" }
 electron-rf = { path = "crates/electron-rf" }
 electron-power = { path = "crates/electron-power" }
 electron-install = { path = "crates/electron-install" }
+electron-plc = { path = "crates/electron-plc" }
 electron-doc = { path = "crates/electron-doc" }
 electron-dsp = { path = "crates/electron-dsp" }
 serde = { version = "1", features = ["derive"] }
