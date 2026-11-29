@@ -67,6 +67,8 @@ pub enum Tone {
     OnAccent,
     Danger,
     Muted,
+    /// Sugli schermi scuri degli strumenti.
+    Screen,
 }
 
 struct Icon {
@@ -105,6 +107,7 @@ impl<M> canvas::Program<M> for Icon {
             Tone::OnAccent => t.on_accent,
             Tone::Danger => t.danger,
             Tone::Muted => t.text_3,
+            Tone::Screen => theme::SCREEN_TEXT,
         };
         let mut frame = Frame::new(renderer, bounds.size());
         let k = bounds.width.min(bounds.height) / 24.0;

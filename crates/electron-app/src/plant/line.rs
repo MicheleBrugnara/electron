@@ -1,9 +1,7 @@
 //! Linee: dalla potenza del carico alla sezione del cavo e alla protezione, con portata,
 //! caduta di tensione, corto circuito in fondo alla linea e sopportazione del cavo.
 
-use iced::widget::{
-    button, canvas, checkbox, column, container, pick_list, row, space, text, Column,
-};
+use iced::widget::{button, checkbox, column, container, pick_list, row, space, text, Column};
 use iced::{Alignment, Element, Length};
 
 use electron_core::units::format_si;
@@ -493,18 +491,28 @@ impl LineState {
         .align_y(Alignment::Center);
         column![
             container(toolbar).padding([8, 12]),
-            container(canvas(chart).width(Length::Fill).height(Length::Fill))
-                .padding(iced::Padding {
-                    top: 0.0,
-                    right: 12.0,
-                    bottom: 8.0,
-                    left: 12.0
-                })
-                .height(Length::Fill),
+            container(crate::export::chart(
+                chart,
+                "linea-curve",
+                Length::Fill,
+                Length::Fill
+            ))
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 12.0,
+                bottom: 8.0,
+                left: 12.0
+            })
+            .height(Length::Fill),
             widgets::hrule(),
-            container(canvas(drop).width(Length::Fill).height(190))
-                .padding([8, 12])
-                .style(theme::panel),
+            container(crate::export::chart(
+                drop,
+                "caduta-di-tensione",
+                Length::Fill,
+                190
+            ))
+            .padding([8, 12])
+            .style(theme::panel),
         ]
         .into()
     }

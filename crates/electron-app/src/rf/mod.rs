@@ -13,8 +13,8 @@ pub use lna::{Msg as LnaMsg, Plane};
 pub use spectrum::{Msg as SpectrumMsg, SCENARIOS};
 
 use iced::widget::{
-    button, canvas, checkbox, column, container, pick_list, row, scrollable, space, text,
-    text_input, Column,
+    button, checkbox, column, container, pick_list, row, scrollable, space, text, text_input,
+    Column,
 };
 use iced::{Alignment, Element, Length, Task};
 
@@ -882,18 +882,28 @@ impl RfState {
         }
         column![
             container(toolbar).padding([8, 12]),
-            container(canvas(chart).width(Length::Fill).height(Length::Fill))
-                .padding(iced::Padding {
-                    top: 0.0,
-                    right: 12.0,
-                    bottom: 8.0,
-                    left: 12.0
-                })
-                .height(Length::Fill),
+            container(crate::export::chart(
+                chart,
+                "carta-di-smith",
+                Length::Fill,
+                Length::Fill
+            ))
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 12.0,
+                bottom: 8.0,
+                left: 12.0
+            })
+            .height(Length::Fill),
             widgets::hrule(),
-            container(canvas(rl).width(Length::Fill).height(190))
-                .padding([8, 12])
-                .style(theme::panel),
+            container(crate::export::chart(
+                rl,
+                "perdita-di-ritorno",
+                Length::Fill,
+                190
+            ))
+            .padding([8, 12])
+            .style(theme::panel),
         ]
         .into()
     }

@@ -3,6 +3,7 @@
 mod analysis;
 mod editor;
 mod examples;
+mod export;
 mod flow;
 mod help;
 mod history;
@@ -305,6 +306,9 @@ pub enum Message {
     Save,
     SavedTo(Option<PathBuf>),
     Export(ExportKind),
+    /// "Esporta" su un grafico: chiede dove salvarlo.
+    ExportChart(export::ChartJob),
+    ChartExportedTo(export::ChartJob, Option<PathBuf>),
     ExportedTo(ExportKind, Option<PathBuf>),
     LoadExample(usize),
     InsertTemplate(usize),
@@ -1707,6 +1711,11 @@ impl App {
                     );
                 }
             }
+            Message::ExportChart(job) => return export::ask_path(job),
+            Message::ChartExportedTo(job, Some(path)) => {
+                self.status = Some(export::save_chart(&job, &path, &self.theme()));
+            }
+            Message::ChartExportedTo(_, None) => {}
             Message::Export(kind) => {
                 let stem = self
                     .file
@@ -3391,7 +3400,7 @@ impl App {
                 chart.header += "   (THD: servono più periodi, allunga la durata)";
             }
         }
-        column![controls, canvas(chart).width(Length::Fill).height(230)]
+        column![controls, export::chart(chart, "fft", Length::Fill, 230)]
             .spacing(6)
             .into()
     }
@@ -3551,7 +3560,7 @@ impl App {
             }
             chart.header = notes.join("   ");
         }
-        column![controls, canvas(chart).width(Length::Fill).height(230)]
+        column![controls, export::chart(chart, "bode", Length::Fill, 230)]
             .spacing(6)
             .into()
     }
@@ -3643,9 +3652,12 @@ impl App {
                 });
             }
         }
-        column![controls, canvas(chart).width(Length::Fill).height(230)]
-            .spacing(6)
-            .into()
+        column![
+            controls,
+            export::chart(chart, "sweep-dc", Length::Fill, 230)
+        ]
+        .spacing(6)
+        .into()
     }
 
     fn view_scope(&self) -> Element<'_, Message> {
@@ -3724,9 +3736,15 @@ impl App {
                 );
             }
         }
-        let plot = canvas(scope::Scope { time, traces })
-            .width(Length::Fill)
-            .height(230);
+        let plot = export::chart(
+            scope::Scope {
+                time: time.to_vec(),
+                traces,
+            },
+            "oscilloscopio",
+            Length::Fill,
+            230,
+        );
         column![
             controls,
             container(column![plot, container(readings).padding([2, 8])].spacing(4))

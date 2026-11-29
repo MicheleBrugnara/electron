@@ -6,6 +6,7 @@ use iced::{Color, Point, Rectangle, Renderer, Theme};
 
 use electron_core::units::format_si;
 
+use crate::export::Surface;
 use crate::Message;
 
 /// Una traccia da disegnare.
@@ -15,8 +16,8 @@ pub struct Trace {
     pub color: Color,
 }
 
-pub struct Scope<'a> {
-    pub time: &'a [f64],
+pub struct Scope {
+    pub time: Vec<f64>,
     pub traces: Vec<Trace>,
 }
 
@@ -42,18 +43,17 @@ pub fn nice_step(raw: f64) -> f64 {
     n * p
 }
 
-impl canvas::Program<Message> for Scope<'_> {
-    type State = ();
-
-    fn draw(
+impl Scope {
+    /// Disegna il grafico su una superficie qualsiasi: lo schermo o un'esportazione.
+    #[allow(clippy::too_many_lines)]
+    pub fn paint<S: Surface>(
         &self,
+        frame: &mut S,
         _state: &(),
-        renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
+    ) {
         let bg = crate::theme::SCREEN_BG;
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), bg);
 
@@ -95,7 +95,7 @@ impl canvas::Program<Message> for Scope<'_> {
                 size: 13.0.into(),
                 ..Text::default()
             });
-            return vec![frame.into_geometry()];
+            return;
         }
 
         let t0 = self.time[0];
@@ -172,6 +172,22 @@ impl canvas::Program<Message> for Scope<'_> {
                 ..Text::default()
             });
         }
+    }
+}
+
+impl canvas::Program<Message> for Scope {
+    type State = ();
+
+    fn draw(
+        &self,
+        state: &(),
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        self.paint(&mut frame, state, theme, bounds, cursor);
         vec![frame.into_geometry()]
     }
 }
@@ -188,3 +204,5 @@ mod tests {
         assert!((nice_step(0.0009) - 0.001).abs() < 1e-15);
     }
 }
+
+crate::paintable!(Scope, ());
