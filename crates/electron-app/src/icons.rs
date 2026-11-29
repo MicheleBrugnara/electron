@@ -46,6 +46,10 @@ pub enum Glyph {
     Sine,
     /// Tre fasori a 120°: il trifase.
     ThreePhase,
+    /// Due cerchi intrecciati, il simbolo del trasformatore.
+    Transformer,
+    /// Cerchio con la M: il motore.
+    Motor,
 }
 
 /// Il colore di un'icona.
@@ -489,6 +493,26 @@ pub fn draw(frame: &mut Frame, g: Glyph, k: f32, color: Color, width: f32) {
                 s(poly(&[(12.0, 13.0), (x, y)], false), frame);
                 frame.fill(&Path::circle(p(x, y), 1.5 * k), color);
             }
+        }
+        Glyph::Transformer => {
+            s(Path::circle(p(9.0, 12.0), 6.0 * k), frame);
+            s(Path::circle(p(15.0, 12.0), 6.0 * k), frame);
+        }
+        Glyph::Motor => {
+            s(Path::circle(p(12.0, 12.0), 9.0 * k), frame);
+            s(
+                poly(
+                    &[
+                        (8.0, 16.0),
+                        (8.0, 8.0),
+                        (12.0, 13.0),
+                        (16.0, 8.0),
+                        (16.0, 16.0),
+                    ],
+                    false,
+                ),
+                frame,
+            );
         }
         Glyph::Info => {
             s(Path::circle(p(12.0, 12.0), 9.0 * k), frame);

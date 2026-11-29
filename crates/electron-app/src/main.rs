@@ -629,6 +629,29 @@ impl App {
         // ELECTRON_AREA=monofase|trifase apre l'elettrotecnica; ELECTRON_RIFASA=1 collega i
         // condensatori, ELECTRON_TRIFASE_ESEMPIO=n sceglie un esempio trifase.
         let area = std::env::var("ELECTRON_AREA").unwrap_or_default();
+        if area == "trasformatore" || area == "motori" {
+            app.workspace = Workspace::Power;
+            app.overlay = None;
+            if area == "trasformatore" {
+                app.power
+                    .update(power::Msg::Tool(power::PowerTool::Transformer));
+            } else {
+                app.power.update(power::Msg::Tool(power::PowerTool::Motor));
+                // ELECTRON_MOTORE=n sceglie l'esempio, ELECTRON_AVVIAMENTO=n l'avviamento.
+                if let Some(n) = std::env::var("ELECTRON_MOTORE")
+                    .ok()
+                    .and_then(|v| v.parse::<usize>().ok())
+                {
+                    app.power.update(power::motor_example(n));
+                }
+                if let Some(n) = std::env::var("ELECTRON_AVVIAMENTO")
+                    .ok()
+                    .and_then(|v| v.parse::<usize>().ok())
+                {
+                    app.power.update(power::motor_start(n));
+                }
+            }
+        }
         if area == "monofase" || area == "trifase" {
             app.workspace = Workspace::Power;
             app.overlay = None;
@@ -1369,7 +1392,7 @@ impl App {
                 let sheets: &[&str] = match w {
                     Workspace::Schema => &[],
                     Workspace::Rf => &["smith", "lna", "spettro-rf", "antenne"],
-                    Workspace::Power => &["fasori", "trifase"],
+                    Workspace::Power => &["fasori", "trifase", "trasformatore", "motori"],
                 };
                 if w != Workspace::Schema
                     && self.panel == Panel::Theory
@@ -2184,6 +2207,12 @@ impl App {
                     (Workspace::Power, power::PowerTool::Three) => {
                         "Elettrotecnica · sistemi trifase"
                     }
+                    (Workspace::Power, power::PowerTool::Transformer) => {
+                        "Elettrotecnica · trasformatore"
+                    }
+                    (Workspace::Power, power::PowerTool::Motor) => {
+                        "Elettrotecnica · motori"
+                    }
                     _ => match self.rf.tool() {
                         rf::RfTool::Matching => "Progetto RF · reti di adattamento",
                         rf::RfTool::Lna => "Progetto RF · amplificatore a basso rumore",
@@ -2543,6 +2572,13 @@ impl App {
                 (true, power::PowerTool::Three) => Some(
                     "Togli la spunta a una fase per aprirla · senza neutro il centro stella \
                      del carico si sposta",
+                ),
+                (true, power::PowerTool::Transformer) => Some(
+                    "Scegli un esempio o scrivi i dati delle prove · il diagramma di Kapp è \
+                     riportato al secondario",
+                ),
+                (true, power::PowerTool::Motor) => Some(
+                    "Il punto di lavoro è dove la coppia del motore incontra quella del carico",
                 ),
                 _ => None,
             };

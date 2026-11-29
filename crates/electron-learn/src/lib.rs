@@ -175,6 +175,16 @@ pub const SHEETS: &[Sheet] = &[
         body: include_str!("../schede/trifase.md"),
     },
     Sheet {
+        id: "trasformatore",
+        title: "Il trasformatore",
+        body: include_str!("../schede/trasformatore.md"),
+    },
+    Sheet {
+        id: "motori",
+        title: "Motori elettrici",
+        body: include_str!("../schede/motori.md"),
+    },
+    Sheet {
         id: "smith",
         title: "La carta di Smith",
         body: include_str!("../schede/smith.md"),
