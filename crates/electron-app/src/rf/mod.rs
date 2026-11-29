@@ -3,10 +3,12 @@
 //! I calcoli sono nel crate `electron-rf`; qui ci sono lo stato dei campi, i messaggi e le
 //! viste dei pannelli.
 
+mod antenna;
 mod lna;
 mod smith_chart;
 mod spectrum;
 
+pub use antenna::{Kind as AntennaKind, Msg as AntennaMsg};
 pub use lna::{Msg as LnaMsg, Plane};
 pub use spectrum::{Msg as SpectrumMsg, SCENARIOS};
 
@@ -97,6 +99,7 @@ pub enum RfTool {
     Matching,
     Lna,
     Spectrum,
+    Antenna,
 }
 
 #[derive(Debug, Clone)]
@@ -104,6 +107,7 @@ pub enum Msg {
     Tool(RfTool),
     Lna(lna::Msg),
     Spectrum(spectrum::Msg),
+    Antenna(antenna::Msg),
     Z0(String),
     F0(String),
     BandLo(String),
@@ -140,6 +144,7 @@ pub struct RfState {
     tool: RfTool,
     lna: lna::LnaState,
     spectrum: spectrum::SpectrumState,
+    antenna: antenna::AntennaState,
 }
 
 impl Default for RfState {
@@ -157,6 +162,7 @@ impl Default for RfState {
             tool: RfTool::Matching,
             lna: lna::LnaState::default(),
             spectrum: spectrum::SpectrumState::default(),
+            antenna: antenna::AntennaState::default(),
         }
     }
 }
@@ -261,6 +267,20 @@ impl RfState {
             Msg::Tool(t) => self.tool = t,
             Msg::Lna(m) => return self.lna.update(m),
             Msg::Spectrum(m) => self.spectrum.update(m),
+            Msg::Antenna(antenna::Msg::ToSmith) => {
+                if let Some((z, f0, band)) = self.antenna.for_smith() {
+                    self.load_r = field((z.re * 100.0).round() / 100.0);
+                    self.load_x = field((z.im * 100.0).round() / 100.0);
+                    self.f0 = field(f0);
+                    if let Some((lo, hi)) = band {
+                        self.band_lo = field(lo);
+                        self.band_hi = field(hi);
+                    }
+                    self.rows.clear();
+                    self.tool = RfTool::Matching;
+                }
+            }
+            Msg::Antenna(m) => return self.antenna.update(m),
             Msg::Z0(s) => self.z0 = s,
             Msg::F0(s) => self.f0 = s,
             Msg::BandLo(s) => self.band_lo = s,
@@ -377,21 +397,23 @@ impl RfState {
                 .spacing(6)
                 .align_y(Alignment::Center),
             )
-            .width(Length::Fill)
-            .padding([5, 8])
+            .width(Length::Shrink)
+            .padding([5, 7])
             .style(theme::tab(active))
             .on_press(Message::Rf(Msg::Tool(t)))
             .into()
         };
         let tabs = segmented(vec![
-            tab("Adattamento", icons::Glyph::Smith, RfTool::Matching),
+            tab("Smith", icons::Glyph::Smith, RfTool::Matching),
             tab("LNA", icons::Glyph::Chip, RfTool::Lna),
-            tab("Spettro", icons::Glyph::Antenna, RfTool::Spectrum),
+            tab("Spettro", icons::Glyph::Layers, RfTool::Spectrum),
+            tab("Antenne", icons::Glyph::Antenna, RfTool::Antenna),
         ]);
         let body = match self.tool {
             RfTool::Matching => self.view_matching_left(),
             RfTool::Lna => self.lna.view_left(),
             RfTool::Spectrum => self.spectrum.view_left(),
+            RfTool::Antenna => self.antenna.view_left(),
         };
         container(
             column![
@@ -421,6 +443,7 @@ impl RfState {
             RfTool::Matching => self.view_matching_center(),
             RfTool::Lna => self.lna.view_center(),
             RfTool::Spectrum => self.spectrum.view_center(),
+            RfTool::Antenna => self.antenna.view_center(),
         }
     }
 
@@ -429,6 +452,7 @@ impl RfState {
             RfTool::Matching => self.view_matching_results(),
             RfTool::Lna => self.lna.view_results(),
             RfTool::Spectrum => self.spectrum.view_results(),
+            RfTool::Antenna => self.antenna.view_results(),
         }
     }
 
@@ -1068,6 +1092,17 @@ mod tests {
         assert_eq!(field(1e6), "1M");
         assert_eq!(field(0.5), "500m");
         assert_eq!(positive(&field(2.4835e9)), Some(2.4835e9));
+    }
+
+    #[test]
+    fn l_antenna_passa_alla_carta_di_smith() {
+        let mut s = RfState::default();
+        let _ = s.update(Msg::Tool(RfTool::Antenna));
+        let _ = s.update(Msg::Antenna(antenna::Msg::ToSmith));
+        assert_eq!(s.tool, RfTool::Matching);
+        let n = s.network().expect("campi validi");
+        assert!(n.load.r > 55.0 && n.load.r < 73.0, "R = {}", n.load.r);
+        assert_eq!(n.f0, 2.44e9);
     }
 
     #[test]

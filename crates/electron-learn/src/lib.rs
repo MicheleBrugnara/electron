@@ -180,6 +180,11 @@ pub const SHEETS: &[Sheet] = &[
         body: include_str!("../schede/spettro-rf.md"),
     },
     Sheet {
+        id: "antenne",
+        title: "Antenne: impedenza, diagramma e guadagno",
+        body: include_str!("../schede/antenne.md"),
+    },
+    Sheet {
         id: "pcb",
         title: "Dalla simulazione al PCB",
         body: include_str!("../schede/pcb.md"),

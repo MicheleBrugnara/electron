@@ -600,6 +600,16 @@ impl App {
                 )));
             }
         }
+        if let Ok(kind) = std::env::var("ELECTRON_ANTENNA") {
+            app.workspace = Workspace::Rf;
+            app.overlay = None;
+            let _ = app.rf.update(rf::Msg::Tool(rf::RfTool::Antenna));
+            if kind == "patch" {
+                let _ = app.rf.update(rf::Msg::Antenna(rf::AntennaMsg::Kind(
+                    rf::AntennaKind::Patch,
+                )));
+            }
+        }
         if std::env::var("ELECTRON_AREA").as_deref() == Ok("rf") {
             app.workspace = Workspace::Rf;
             app.overlay = None;
@@ -2120,6 +2130,7 @@ impl App {
                     rf::RfTool::Matching => "Progetto RF · reti di adattamento",
                     rf::RfTool::Lna => "Progetto RF · amplificatore a basso rumore",
                     rf::RfTool::Spectrum => "Progetto RF · analisi spettrale",
+                    rf::RfTool::Antenna => "Progetto RF · antenne",
                 })
                 .size(theme::TEXT_SM)
                 .style(theme::text_secondary),
@@ -2473,6 +2484,10 @@ impl App {
                     rf::RfTool::Lna => {
                         "Clic sulla carta per scegliere Γs o ΓL a mano · le zone puntinate di \
                          rosso fanno oscillare l'amplificatore"
+                    }
+                    rf::RfTool::Antenna => {
+                        "Il diagramma è in dB rispetto al massimo · \"Adattala nella carta di \
+                         Smith\" porta l'impedenza nello strumento Smith"
                     }
                     rf::RfTool::Spectrum => {
                         "Passa sopra lo spettro per leggere le righe · i prodotti del 3° ordine \

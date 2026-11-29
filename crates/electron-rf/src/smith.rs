@@ -37,8 +37,9 @@ pub fn vswr(g_abs: f64) -> f64 {
 }
 
 /// Return loss in dB (positiva: 20 dB vuol dire che torna indietro l'1 % della potenza).
+/// Oltre i 100 dB (adattamento perfetto) si ferma a 100.
 pub fn return_loss_db(g_abs: f64) -> f64 {
-    -20.0 * g_abs.max(1e-12).log10()
+    -20.0 * g_abs.max(1e-5).log10()
 }
 
 /// Perdita per disadattamento in dB: quanta potenza non arriva al carico perché viene
