@@ -3,13 +3,16 @@
 //! I calcoli sono nel crate `electron-rf`; qui ci sono lo stato dei campi, i messaggi e le
 //! viste dei pannelli.
 
+mod lna;
 mod smith_chart;
+
+pub use lna::{Msg as LnaMsg, Plane};
 
 use iced::widget::{
     button, canvas, checkbox, column, container, pick_list, row, scrollable, space, text,
     text_input, Column,
 };
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Element, Length, Task};
 
 use electron_core::units::{format_si, parse_si};
 use electron_rf::matching::{self, LMatch, Topology};
@@ -86,8 +89,17 @@ pub struct Row {
     pub z0: String,
 }
 
+/// Lo strumento dell'area RF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RfTool {
+    Matching,
+    Lna,
+}
+
 #[derive(Debug, Clone)]
 pub enum Msg {
+    Tool(RfTool),
+    Lna(lna::Msg),
     Z0(String),
     F0(String),
     BandLo(String),
@@ -121,6 +133,8 @@ pub struct RfState {
     rows: Vec<Row>,
     add_kind: Kind,
     admittance: bool,
+    tool: RfTool,
+    lna: lna::LnaState,
 }
 
 impl Default for RfState {
@@ -135,12 +149,14 @@ impl Default for RfState {
             rows: Vec::new(),
             add_kind: Kind::SeriesL,
             admittance: false,
+            tool: RfTool::Matching,
+            lna: lna::LnaState::default(),
         }
     }
 }
 
 /// Un numero positivo con prefisso SI.
-fn positive(s: &str) -> Option<f64> {
+pub(super) fn positive(s: &str) -> Option<f64> {
     parse_si(s).filter(|v| *v > 0.0 && v.is_finite())
 }
 
@@ -155,7 +171,7 @@ fn number(s: &str) -> Option<f64> {
 }
 
 /// Il valore scritto in un campo, con il prefisso SI ma senza unità.
-fn field(v: f64) -> String {
+pub(super) fn field(v: f64) -> String {
     let s = format_si(v, "");
     s.trim().replace(' ', "")
 }
@@ -207,8 +223,10 @@ impl RfState {
         }
     }
 
-    pub fn update(&mut self, msg: Msg) {
+    pub fn update(&mut self, msg: Msg) -> Task<Message> {
         match msg {
+            Msg::Tool(t) => self.tool = t,
+            Msg::Lna(m) => return self.lna.update(m),
             Msg::Z0(s) => self.z0 = s,
             Msg::F0(s) => self.f0 = s,
             Msg::BandLo(s) => self.band_lo = s,
@@ -298,13 +316,88 @@ impl RfState {
             }
             Msg::Admittance(b) => self.admittance = b,
         }
+        Task::none()
+    }
+
+    pub fn tool(&self) -> RfTool {
+        self.tool
+    }
+
+    /// Il pannello di sinistra: la scelta dello strumento e i suoi campi.
+    pub fn view_left(&self) -> Element<'_, Message> {
+        let tab = |label: &'static str, glyph, t: RfTool| -> Element<'static, Message> {
+            let active = self.tool == t;
+            button(
+                row![
+                    icons::icon(
+                        glyph,
+                        14.0,
+                        if active {
+                            icons::Tone::Accent
+                        } else {
+                            icons::Tone::Normal
+                        }
+                    ),
+                    text(label).size(theme::TEXT_SM).font(theme::SANS_MEDIUM)
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([5, 8])
+            .style(theme::tab(active))
+            .on_press(Message::Rf(Msg::Tool(t)))
+            .into()
+        };
+        let tabs = segmented(vec![
+            tab("Adattamento", icons::Glyph::Smith, RfTool::Matching),
+            tab("Amplificatore LNA", icons::Glyph::Antenna, RfTool::Lna),
+        ]);
+        let body = match self.tool {
+            RfTool::Matching => self.view_matching_left(),
+            RfTool::Lna => self.lna.view_left(),
+        };
+        container(
+            column![
+                container(tabs).padding(iced::Padding {
+                    top: 10.0,
+                    right: 10.0,
+                    bottom: 0.0,
+                    left: 10.0
+                }),
+                thin(scrollable(container(body).padding(iced::Padding {
+                    top: 4.0,
+                    right: 16.0,
+                    bottom: 16.0,
+                    left: 14.0,
+                }))),
+            ]
+            .spacing(8),
+        )
+        .width(330)
+        .height(Length::Fill)
+        .style(theme::panel)
+        .into()
+    }
+
+    pub fn view_center(&self) -> Element<'_, Message> {
+        match self.tool {
+            RfTool::Matching => self.view_matching_center(),
+            RfTool::Lna => self.lna.view_center(),
+        }
+    }
+
+    pub fn view_results(&self) -> Element<'_, Message> {
+        match self.tool {
+            RfTool::Matching => self.view_matching_results(),
+            RfTool::Lna => self.lna.view_results(),
+        }
     }
 
     // ---- Viste ----
 
-    /// Il pannello di sinistra: riferimento, carico, rete e reti a L proposte.
-    pub fn view_left(&self) -> Element<'_, Message> {
-        let rf = |m: Msg| Message::Rf(m);
+    /// Riferimento, carico, rete e reti a L proposte.
+    fn view_matching_left(&self) -> Element<'_, Message> {
         let input = |placeholder: &'static str,
                      value: &str,
                      valid: bool,
@@ -335,16 +428,8 @@ impl RfState {
                 .spacing(8)
                 .align_y(Alignment::Center)
             };
-        let _ = rf;
 
-        let mut col = Column::new()
-            .spacing(theme::SPACE_SM)
-            .padding(iced::Padding {
-                top: 12.0,
-                right: 16.0,
-                bottom: 16.0,
-                left: 14.0,
-            });
+        let mut col = Column::new().spacing(theme::SPACE_SM);
 
         col = col.push(widgets::section("Riferimento"));
         col = col.push(labeled(
@@ -456,12 +541,7 @@ impl RfState {
         col = col.push(space::vertical().height(6));
         col = col.push(widgets::section("Reti a L per questo carico"));
         col = col.push(self.view_solutions());
-
-        container(thin(scrollable(col)))
-            .width(330)
-            .height(Length::Fill)
-            .style(theme::panel)
-            .into()
+        col.into()
     }
 
     fn view_row(&self, i: usize, r: &Row) -> Element<'_, Message> {
@@ -656,12 +736,11 @@ impl RfState {
     }
 
     /// Il centro: la carta di Smith e, sotto, il return loss in frequenza.
-    pub fn view_center(&self) -> Element<'_, Message> {
+    fn view_matching_center(&self) -> Element<'_, Message> {
         let net = self.network();
         let z0 = positive(&self.z0).unwrap_or(50.0);
         let band = self.band();
         let chart = SmithChart {
-            z0,
             load: net
                 .as_ref()
                 .map(|n| smith::gamma(n.load.at(n.f0, n.f0), n.z0)),
@@ -676,6 +755,10 @@ impl RfState {
                 _ => Vec::new(),
             },
             admittance: self.admittance,
+            legend: smith_chart::MATCH_LEGEND.to_vec(),
+            vswr_circle: true,
+            hint: "Passa sopra la carta per leggere i valori.\nClic per mettere lì il carico.",
+            ..SmithChart::new(z0, |re, im| Message::Rf(Msg::PickLoad(re, im)))
         };
         let toolbar = row![
             icons::icon(icons::Glyph::Smith, 16.0, icons::Tone::Accent),
@@ -754,7 +837,7 @@ impl RfState {
     }
 
     /// Il pannello dei risultati, a destra.
-    pub fn view_results(&self) -> Element<'_, Message> {
+    fn view_matching_results(&self) -> Element<'_, Message> {
         let mut col = Column::new()
             .spacing(theme::SPACE_MD)
             .padding(iced::Padding {
@@ -887,8 +970,23 @@ impl RfState {
     }
 }
 
+/// Linguette affiancate su uno sfondo comune.
+pub(super) fn segmented(items: Vec<Element<'_, Message>>) -> Element<'_, Message> {
+    container(iced::widget::Row::from_vec(items).spacing(2))
+        .padding(3)
+        .width(Length::Fill)
+        .style(|th: &iced::Theme| {
+            container::Style::default()
+                .background(theme::tokens(th).chrome)
+                .border(iced::border::rounded(theme::RADIUS_MD + 2.0))
+        })
+        .into()
+}
+
 /// Barra di scorrimento sottile, come nella tavolozza.
-fn thin<'a>(s: scrollable::Scrollable<'a, Message>) -> scrollable::Scrollable<'a, Message> {
+pub(super) fn thin<'a>(
+    s: scrollable::Scrollable<'a, Message>,
+) -> scrollable::Scrollable<'a, Message> {
     s.height(Length::Fill)
         .direction(scrollable::Direction::Vertical(
             scrollable::Scrollbar::new().width(6).scroller_width(6),
@@ -927,7 +1025,7 @@ mod tests {
     #[test]
     fn il_clic_sul_centro_mette_z0() {
         let mut s = RfState::default();
-        s.update(Msg::PickLoad(0.0, 0.0));
+        let _ = s.update(Msg::PickLoad(0.0, 0.0));
         assert_eq!(number(&s.load_r), Some(50.0));
         assert_eq!(number(&s.load_x), Some(0.0));
     }
@@ -935,7 +1033,7 @@ mod tests {
     #[test]
     fn la_soluzione_di_commercio_adatta_bene() {
         let mut s = RfState::default();
-        s.update(Msg::Use(0, true));
+        let _ = s.update(Msg::Use(0, true));
         let n = s.network().expect("campi validi");
         let g = smith::gamma(n.input(n.f0), n.z0).abs();
         assert!(g < 0.1, "|Γ| = {g}");

@@ -577,6 +577,16 @@ impl App {
         }
         // ELECTRON_AREA=rf apre l'area RF (per le schermate); ELECTRON_RF_RETE=n usa la
         // rete a L numero n con i valori di commercio.
+        if std::env::var("ELECTRON_AREA").as_deref() == Ok("lna") {
+            app.workspace = Workspace::Rf;
+            app.overlay = None;
+            let _ = app.rf.update(rf::Msg::Tool(rf::RfTool::Lna));
+            if std::env::var("ELECTRON_RF_PIANO").as_deref() == Ok("carico") {
+                let _ = app
+                    .rf
+                    .update(rf::Msg::Lna(rf::LnaMsg::Plane(rf::Plane::Load)));
+            }
+        }
         if std::env::var("ELECTRON_AREA").as_deref() == Ok("rf") {
             app.workspace = Workspace::Rf;
             app.overlay = None;
@@ -584,7 +594,7 @@ impl App {
                 .ok()
                 .and_then(|v| v.parse::<usize>().ok())
             {
-                app.rf.update(rf::Msg::Use(n, true));
+                let _ = app.rf.update(rf::Msg::Use(n, true));
             }
         }
         // L'esempio aperto all'avvio è il punto di partenza: non si annulla.
@@ -1311,7 +1321,7 @@ impl App {
                     self.panel = Panel::Properties;
                 }
             }
-            Message::Rf(m) => self.rf.update(m),
+            Message::Rf(m) => return self.rf.update(m),
             Message::SelectTool(tool) => {
                 self.tool = tool;
                 self.wire_start = None;
@@ -2093,9 +2103,12 @@ impl App {
                 space::horizontal().width(theme::SPACE_LG),
                 self.view_workspace_switch(),
                 space::horizontal(),
-                text("Progetto RF: carta di Smith e reti di adattamento")
-                    .size(theme::TEXT_SM)
-                    .style(theme::text_secondary),
+                text(match self.rf.tool() {
+                    rf::RfTool::Matching => "Progetto RF · reti di adattamento",
+                    rf::RfTool::Lna => "Progetto RF · amplificatore a basso rumore",
+                })
+                .size(theme::TEXT_SM)
+                .style(theme::text_secondary),
                 space::horizontal(),
                 view,
             ]
@@ -2438,10 +2451,16 @@ impl App {
     fn view_status_bar(&self) -> Element<'_, Message> {
         if self.workspace == Workspace::Rf {
             let bar = row![
-                text(
-                    "Clic sulla carta per spostare il carico · aggiungi elementi dal pannello \
-                     di sinistra · ▲▼ passano al valore di commercio vicino"
-                )
+                text(match self.rf.tool() {
+                    rf::RfTool::Matching => {
+                        "Clic sulla carta per spostare il carico · aggiungi elementi dal \
+                         pannello di sinistra · ▲▼ passano al valore di commercio vicino"
+                    }
+                    rf::RfTool::Lna => {
+                        "Clic sulla carta per scegliere Γs o ΓL a mano · le zone puntinate di \
+                         rosso fanno oscillare l'amplificatore"
+                    }
+                })
                 .size(theme::TEXT_XS)
                 .style(theme::text_secondary),
                 space::horizontal(),

@@ -1,0 +1,20 @@
+! ElectrON: transistor RF di esempio, per imparare.
+! Valori didattici, plausibili per un transistor a basso rumore da 1 a 4 GHz,
+! ma NON di un componente reale: per un progetto vero scarica il file .s2p
+! del costruttore (per esempio Infineon BFP740 o BFR840, alla tensione e
+! alla corrente di polarizzazione che userai) e aprilo con "Apri .s2p".
+! Polarizzazione immaginata: 3 V, 10 mA.
+# GHz S MA R 50
+! f     S11          S21          S12           S22
+1.0   0.80 -60    8.00 130    0.040 60    0.55 -30
+1.5   0.72 -85    6.60 115    0.050 52    0.49 -40
+2.0   0.66 -105   5.50 103    0.055 46    0.45 -48
+2.5   0.61 -122   4.70 92     0.060 41    0.42 -56
+3.0   0.58 -137   4.10 83     0.065 37    0.40 -63
+4.0   0.55 -160   3.20 67     0.070 32    0.38 -78
+! Rumore: f, NFmin (dB), |Γopt|, ∠Γopt, Rn/50
+1.0   0.35   0.55  30    0.14
+2.0   0.45   0.45  55    0.11
+2.5   0.50   0.40  68    0.10
+3.0   0.55   0.36  80    0.09
+4.0   0.70   0.30  105   0.08
