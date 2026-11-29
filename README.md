@@ -74,6 +74,12 @@ Applicazione desktop in Rust per macOS e Windows.
     RA · IΔn ≤ 50 V, tempi di intervento istantaneo e selettivo, confronto con il
     magnetotermico;
   - scheda di teoria su protezioni e impianti.
+- **Schemi** (pulsante "Schemi" in alto): il quadro con i suoi circuiti e lo schema
+  unifilare su fogli A3 con il cartiglio, con i simboli IEC 60617 e la tabella dei dati
+  di ogni linea; le fasi sono bilanciate da sole, ogni circuito è verificato con la
+  CEI 64-8 (le celle in rosso non passano) e "Dimensiona" sceglie sezione e protezione;
+  esempi di un appartamento, di una villetta con pompa di calore e ricarica auto e di
+  un'officina con motori.
 - **Segnali** (pulsante "Segnali" in alto), elaborazione numerica dei segnali:
   - **filtri**: progetto di FIR (finestre fisse, Kaiser, Parks-McClellan equiripple) e
     IIR (Butterworth, Chebyshev I e II, ellittici, con prewarping e trasformazione
@@ -132,6 +138,7 @@ Applicazione desktop in Rust per macOS e Windows.
 | `electron-core` | Modello del circuito, schema, netlist, catalogo, unità, file |
 | `electron-sim` | Motore MNA: DC con Newton-Raphson, transitorio con trapezi ed Eulero; modelli di diodo e Zener, BJT (Ebers-Moll) e Darlington, MOSFET (livello 1), op-amp, regolatori, uscite digitali, driver di gate |
 | `electron-power` | Elettrotecnica e impianti: monofase, trifase, rifasamento, trasformatore, motori, protezioni, cavi |
+| `electron-install` | Schemi degli impianti: quadro, circuiti, verifiche, disegno unifilare a fogli |
 | `electron-dsp` | Segnali: finestre, FIR (finestre, Parks-McClellan), IIR (prototipi analogici e bilineare), biquad, codice C, FFT (anche Bluestein), spettro, STFT, generatore di segnali |
 | `electron-learn` | Schede di teoria in Markdown |
 | `electron-app` | Interfaccia grafica con Iced (eseguibile `electron`) |
