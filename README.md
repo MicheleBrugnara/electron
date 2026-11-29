@@ -79,7 +79,8 @@ Applicazione desktop in Rust per macOS e Windows.
   di ogni linea; le fasi sono bilanciate da sole, ogni circuito è verificato con la
   CEI 64-8 (le celle in rosso non passano) e "Dimensiona" sceglie sezione e protezione;
   esempi di un appartamento, di una villetta con pompa di calore e ricarica auto e di
-  un'officina con motori.
+  un'officina con motori; lo schema si esporta in PDF con la cornice, le zone di
+  riferimento e il cartiglio compilato.
 - **Segnali** (pulsante "Segnali" in alto), elaborazione numerica dei segnali:
   - **filtri**: progetto di FIR (finestre fisse, Kaiser, Parks-McClellan equiripple) e
     IIR (Butterworth, Chebyshev I e II, ellittici, con prewarping e trasformazione

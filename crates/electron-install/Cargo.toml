@@ -8,3 +8,5 @@ publish.workspace = true
 
 [dependencies]
 electron-power.workspace = true
+electron-core.workspace = true
+electron-doc.workspace = true

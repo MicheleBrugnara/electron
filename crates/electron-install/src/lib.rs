@@ -8,6 +8,7 @@
 
 pub mod board;
 pub mod drawing;
+pub mod pdf;
 pub mod single_line;
 
 pub use board::{Board, Circuit, LoadKind, Phase, Rcd, RcdClass, Supply, System};

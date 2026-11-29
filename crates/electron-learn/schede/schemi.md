@@ -55,4 +55,4 @@ Ogni interruttore deve saper aprire la corrente di corto circuito che può arriv
 
 ## Nel programma
 
-L'area **Schemi** disegna lo schema unifilare di un quadro su fogli A3 con il cartiglio. Ogni circuito è verificato con le stesse regole dell'area Impianti: le celle in rosso sono le verifiche non superate. Il pulsante **Dimensiona** sceglie per un circuito la sezione e la protezione più piccole che superano tutte le verifiche.
+L'area **Schemi** disegna lo schema unifilare di un quadro su fogli A3 con il cartiglio. Ogni circuito è verificato con le stesse regole dell'area Impianti: le celle in rosso sono le verifiche non superate. Il pulsante **PDF** salva i fogli come sono a schermo, con la cornice e il cartiglio compilato nel pannello a sinistra. Il pulsante **Dimensiona** sceglie per un circuito la sezione e la protezione più piccole che superano tutte le verifiche.

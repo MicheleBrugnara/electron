@@ -692,10 +692,10 @@ impl App {
             app.overlay = None;
             let n = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok());
             if let Some(e) = n("ELECTRON_SCHEMA_ESEMPIO") {
-                app.install.update(install::example(e));
+                let _ = app.install.update(install::example(e));
             }
             if let Some(c) = n("ELECTRON_SCHEMA_CIRCUITO") {
-                app.install.update(install::Msg::Select(c));
+                let _ = app.install.update(install::Msg::Select(c));
             }
         }
         if area == "impianti" {
@@ -1459,7 +1459,7 @@ impl App {
             Message::Rf(m) => return self.rf.update(m),
             Message::Power(m) => self.power.update(m),
             Message::Plant(m) => self.plant.update(m),
-            Message::Install(m) => self.install.update(m),
+            Message::Install(m) => return self.install.update(m),
             Message::Dsp(m) => return self.dsp.update(m),
             Message::SelectTool(tool) => {
                 self.tool = tool;

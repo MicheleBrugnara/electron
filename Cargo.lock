@@ -770,6 +770,8 @@ dependencies = [
 name = "electron-install"
 version = "0.1.0"
 dependencies = [
+ "electron-core",
+ "electron-doc",
  "electron-power",
 ]
 
