@@ -10,6 +10,7 @@ use electron_core::units::format_si;
 use electron_rf::twoport::StabilityCircle;
 use electron_rf::{network::Kind, smith, Complex};
 
+use crate::export::Surface;
 use crate::theme;
 use crate::Message;
 
@@ -161,56 +162,17 @@ pub fn complex_si(z: Complex, unit: &str) -> String {
     )
 }
 
-impl canvas::Program<Message> for SmithChart {
-    type State = State;
-
-    fn update(
+impl SmithChart {
+    /// Disegna il grafico su una superficie qualsiasi: lo schermo o un'esportazione.
+    #[allow(clippy::too_many_lines)]
+    pub fn paint<S: Surface>(
         &self,
-        state: &mut State,
-        event: &Event,
-        bounds: Rectangle,
-        cursor: Cursor,
-    ) -> Option<Action<Message>> {
-        match event {
-            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                state.hover = cursor.position_in(bounds);
-                Some(Action::request_redraw())
-            }
-            Event::Mouse(mouse::Event::CursorLeft) => {
-                state.hover = None;
-                Some(Action::request_redraw())
-            }
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let p = cursor.position_in(bounds)?;
-                let g = Geo::new(bounds).gamma(p);
-                (g.abs() < 0.995)
-                    .then(|| Action::publish((self.on_click)(g.re, g.im)).and_capture())
-            }
-            _ => None,
-        }
-    }
-
-    fn mouse_interaction(
-        &self,
-        _state: &State,
-        bounds: Rectangle,
-        cursor: Cursor,
-    ) -> mouse::Interaction {
-        match cursor.position_in(bounds) {
-            Some(p) if Geo::new(bounds).gamma(p).abs() < 0.995 => mouse::Interaction::Crosshair,
-            _ => mouse::Interaction::default(),
-        }
-    }
-
-    fn draw(
-        &self,
+        frame: &mut S,
         state: &State,
-        renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
+    ) {
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::SCREEN_BG);
         let geo = Geo::new(bounds);
         let text_color = theme::SCREEN_TEXT;
@@ -221,7 +183,7 @@ impl canvas::Program<Message> for SmithChart {
         let grid = Color::from_rgba(0.6, 0.7, 0.8, 0.2);
         let grid_strong = Color::from_rgba(0.6, 0.7, 0.8, 0.42);
         let grid_y = Color::from_rgba(0.98, 0.72, 0.35, 0.16);
-        let label = |frame: &mut Frame, s: String, p: Point, c: Color, ax| {
+        let label = |frame: &mut S, s: String, p: Point, c: Color, ax| {
             frame.fill_text(Text {
                 content: s,
                 position: p,
@@ -270,7 +232,7 @@ impl canvas::Program<Message> for SmithChart {
             // Etichetta sull'asse reale, a sinistra del cerchio.
             let g = Complex::new((r - 1.0) / (r + 1.0), 0.0);
             label(
-                &mut frame,
+                frame,
                 short(r),
                 Point::new(geo.pt(g).x + 3.0, geo.c.y - 7.0),
                 muted,
@@ -298,7 +260,7 @@ impl canvas::Program<Message> for SmithChart {
                     A::Center
                 };
                 label(
-                    &mut frame,
+                    frame,
                     format!("{}j{}", if sx < 0.0 { "−" } else { "+" }, short(x)),
                     p,
                     muted,
@@ -324,14 +286,14 @@ impl canvas::Program<Message> for SmithChart {
                 .with_width(1.4),
         );
         label(
-            &mut frame,
+            frame,
             "0".into(),
             Point::new(geo.c.x - geo.r - 6.0, geo.c.y),
             muted,
             A::Right,
         );
         label(
-            &mut frame,
+            frame,
             "∞".into(),
             Point::new(geo.c.x + geo.r + 6.0, geo.c.y),
             muted,
@@ -411,7 +373,7 @@ impl canvas::Program<Message> for SmithChart {
                 if let Some(g) = at {
                     let p = geo.pt(g);
                     label(
-                        &mut frame,
+                        frame,
                         c.label.clone(),
                         Point::new(p.x + 4.0, p.y - 8.0),
                         c.color,
@@ -514,7 +476,7 @@ impl canvas::Program<Message> for SmithChart {
             );
             if !last {
                 label(
-                    &mut frame,
+                    frame,
                     format!("{}", i + 1),
                     Point::new(p.x + 8.0, p.y - 8.0),
                     text_color,
@@ -543,7 +505,7 @@ impl canvas::Program<Message> for SmithChart {
                     .with_width(1.5),
             );
             label(
-                &mut frame,
+                frame,
                 m.label.clone(),
                 Point::new(p.x + 9.0, p.y),
                 text_color,
@@ -563,13 +525,7 @@ impl canvas::Program<Message> for SmithChart {
                     Stroke::default().with_color(c).with_width(2.4),
                 );
             }
-            label(
-                &mut frame,
-                s.into(),
-                Point::new(x - 16.0, y),
-                muted,
-                A::Right,
-            );
+            label(frame, s.into(), Point::new(x - 16.0, y), muted, A::Right);
             y += 16.0;
         }
         if self.admittance {
@@ -583,7 +539,7 @@ impl canvas::Program<Message> for SmithChart {
                     .with_width(2.0),
             );
             label(
-                &mut frame,
+                frame,
                 "griglia Y".into(),
                 Point::new(bounds.width - 30.0, y),
                 muted,
@@ -647,6 +603,60 @@ impl canvas::Program<Message> for SmithChart {
                 });
             }
         }
+    }
+}
+
+impl canvas::Program<Message> for SmithChart {
+    type State = State;
+
+    fn update(
+        &self,
+        state: &mut State,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Option<Action<Message>> {
+        match event {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                state.hover = cursor.position_in(bounds);
+                Some(Action::request_redraw())
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                state.hover = None;
+                Some(Action::request_redraw())
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let p = cursor.position_in(bounds)?;
+                let g = Geo::new(bounds).gamma(p);
+                (g.abs() < 0.995)
+                    .then(|| Action::publish((self.on_click)(g.re, g.im)).and_capture())
+            }
+            _ => None,
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        _state: &State,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> mouse::Interaction {
+        match cursor.position_in(bounds) {
+            Some(p) if Geo::new(bounds).gamma(p).abs() < 0.995 => mouse::Interaction::Crosshair,
+            _ => mouse::Interaction::default(),
+        }
+    }
+
+    fn draw(
+        &self,
+        state: &State,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        self.paint(&mut frame, state, theme, bounds, cursor);
         vec![frame.into_geometry()]
     }
 }
@@ -672,3 +682,5 @@ fn x_arc(geo: &Geo, x: f64, mirror: bool) -> Path {
         }
     })
 }
+
+crate::paintable!(SmithChart, State);

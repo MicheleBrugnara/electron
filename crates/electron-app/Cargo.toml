@@ -16,6 +16,7 @@ electron-sim.workspace = true
 electron-learn.workspace = true
 electron-rf.workspace = true
 electron-power.workspace = true
+electron-doc.workspace = true
 electron-dsp.workspace = true
 iced = { version = "0.14", features = ["canvas", "markdown", "tokio"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }

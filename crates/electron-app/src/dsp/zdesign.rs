@@ -1,9 +1,7 @@
 //! Il piano Z interattivo: si mettono e si trascinano poli e zeri e si vede subito come
 //! cambiano la risposta in frequenza e quella all'impulso. È la trasformata Z "dal vivo".
 
-use iced::widget::{
-    button, canvas, checkbox, column, container, pick_list, row, space, text, Column,
-};
+use iced::widget::{button, checkbox, column, container, pick_list, row, space, text, Column};
 use iced::{Alignment, Element, Length};
 
 use electron_core::units::format_si;
@@ -478,11 +476,21 @@ impl ZDesignState {
             container(toolbar).padding([8, 12]),
             container(
                 row![
-                    container(canvas(plane).width(Length::Fill).height(Length::Fill))
-                        .width(Length::FillPortion(1)),
+                    container(crate::export::chart(
+                        plane,
+                        "piano-z",
+                        Length::Fill,
+                        Length::Fill
+                    ))
+                    .width(Length::FillPortion(1)),
                     column![
-                        canvas(mc).width(Length::Fill).height(Length::Fill),
-                        canvas(ic).width(Length::Fill).height(Length::Fill),
+                        crate::export::chart(mc, "piano-z-modulo", Length::Fill, Length::Fill),
+                        crate::export::chart(
+                            ic,
+                            "piano-z-risposta-impulsiva",
+                            Length::Fill,
+                            Length::Fill
+                        ),
                     ]
                     .spacing(12)
                     .width(Length::FillPortion(1)),

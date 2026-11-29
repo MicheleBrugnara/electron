@@ -7,6 +7,7 @@ use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
 
 use electron_core::units::format_si;
 
+use crate::export::Surface;
 use crate::scope::nice_step;
 use crate::Message;
 
@@ -67,56 +68,32 @@ fn range(values: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
         })
 }
 
-impl canvas::Program<Message> for Chart {
-    type State = ChartState;
-
-    fn update(
+impl Chart {
+    /// Disegna il grafico su una superficie qualsiasi: lo schermo o un'esportazione.
+    #[allow(clippy::too_many_lines)]
+    pub fn paint<S: Surface>(
         &self,
-        state: &mut ChartState,
-        event: &Event,
-        bounds: Rectangle,
-        cursor: Cursor,
-    ) -> Option<Action<Message>> {
-        match event {
-            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                state.hover = cursor.position_in(bounds);
-                Some(Action::request_redraw())
-            }
-            Event::Mouse(mouse::Event::CursorLeft) => {
-                state.hover = None;
-                Some(Action::request_redraw())
-            }
-            _ => None,
-        }
-    }
-
-    fn draw(
-        &self,
+        frame: &mut S,
         state: &ChartState,
-        renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: Cursor,
-    ) -> Vec<Geometry> {
+    ) {
         let text_color = crate::theme::SCREEN_TEXT;
-        let mut frame = Frame::new(renderer, bounds.size());
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), crate::theme::SCREEN_BG);
-        let label = |frame: &mut Frame,
-                     s: String,
-                     p: Point,
-                     align: iced::widget::text::Alignment,
-                     c: Color| {
-            frame.fill_text(Text {
-                content: s,
-                position: p,
-                color: c,
-                size: 11.0.into(),
-                font: crate::theme::MONO,
-                align_x: align,
-                align_y: iced::alignment::Vertical::Center,
-                ..Text::default()
-            });
-        };
+        let label =
+            |frame: &mut S, s: String, p: Point, align: iced::widget::text::Alignment, c: Color| {
+                frame.fill_text(Text {
+                    content: s,
+                    position: p,
+                    color: c,
+                    size: 11.0.into(),
+                    font: crate::theme::MONO,
+                    align_x: align,
+                    align_y: iced::alignment::Vertical::Center,
+                    ..Text::default()
+                });
+            };
         let header_color = Color {
             a: 0.85,
             ..text_color
@@ -145,7 +122,7 @@ impl canvas::Program<Message> for Chart {
             ..Text::default()
         });
         if self.x.len() < 2 || self.series.is_empty() {
-            return vec![frame.into_geometry()];
+            return;
         }
 
         let has_right = self.series.iter().any(|s| s.right_axis);
@@ -185,7 +162,7 @@ impl canvas::Program<Message> for Chart {
                     );
                     if m == 1 {
                         label(
-                            &mut frame,
+                            frame,
                             format_si(v, self.x_unit),
                             Point::new(x, plot.y + plot.height + 11.0),
                             iced::widget::text::Alignment::Center,
@@ -206,7 +183,7 @@ impl canvas::Program<Message> for Chart {
                         Stroke::default().with_color(grid).with_width(1.0),
                     );
                     label(
-                        &mut frame,
+                        frame,
                         fmt(v, self.x_unit),
                         Point::new(x, plot.y + plot.height + 11.0),
                         iced::widget::text::Alignment::Center,
@@ -252,7 +229,7 @@ impl canvas::Program<Message> for Chart {
                     Stroke::default().with_color(grid).with_width(1.0),
                 );
                 label(
-                    &mut frame,
+                    frame,
                     fmt(v, self.y_unit),
                     Point::new(plot.x - 6.0, y),
                     iced::widget::text::Alignment::Right,
@@ -266,7 +243,7 @@ impl canvas::Program<Message> for Chart {
             let mut v = lo;
             while v <= hi + step * 0.01 {
                 label(
-                    &mut frame,
+                    frame,
                     fmt(v, self.y2_unit),
                     Point::new(plot.x + plot.width + 6.0, sy(v, ax)),
                     iced::widget::text::Alignment::Left,
@@ -385,6 +362,42 @@ impl canvas::Program<Message> for Chart {
                 }
             }
         }
+    }
+}
+
+impl canvas::Program<Message> for Chart {
+    type State = ChartState;
+
+    fn update(
+        &self,
+        state: &mut ChartState,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Option<Action<Message>> {
+        match event {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                state.hover = cursor.position_in(bounds);
+                Some(Action::request_redraw())
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                state.hover = None;
+                Some(Action::request_redraw())
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        state: &ChartState,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        self.paint(&mut frame, state, theme, bounds, cursor);
         vec![frame.into_geometry()]
     }
 
@@ -420,3 +433,5 @@ fn wrap(text: &str, columns: usize) -> String {
     }
     out
 }
+
+crate::paintable!(Chart, ChartState);

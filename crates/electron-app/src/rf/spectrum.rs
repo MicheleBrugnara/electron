@@ -4,8 +4,7 @@
 use iced::mouse::{self, Cursor};
 use iced::widget::canvas::{self, Action, Event, Frame, Geometry, Path, Stroke, Text};
 use iced::widget::{
-    button, canvas as canvas_widget, checkbox, column, container, pick_list, row, space, text,
-    text_input, Column,
+    button, checkbox, column, container, pick_list, row, space, text, text_input, Column,
 };
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme};
 
@@ -13,6 +12,7 @@ use electron_core::units::format_si;
 use electron_rf::spectrum::{self, Amplifier, Line, Mixer, Tone};
 
 use super::{field, number, positive, thin};
+use crate::export::Surface;
 use crate::scope::nice_step;
 use crate::{icons, theme, widgets, Message};
 
@@ -492,14 +492,19 @@ impl SpectrumState {
         };
         column![
             container(toolbar).padding([8, 12]),
-            container(canvas_widget(plot).width(Length::Fill).height(Length::Fill))
-                .padding(iced::Padding {
-                    top: 0.0,
-                    right: 12.0,
-                    bottom: 12.0,
-                    left: 12.0
-                })
-                .height(Length::Fill),
+            container(crate::export::chart(
+                plot,
+                "spettro",
+                Length::Fill,
+                Length::Fill
+            ))
+            .padding(iced::Padding {
+                top: 0.0,
+                right: 12.0,
+                bottom: 12.0,
+                left: 12.0
+            })
+            .height(Length::Fill),
         ]
         .into()
     }
@@ -753,39 +758,18 @@ struct PlotState {
     hover: Option<Point>,
 }
 
-impl canvas::Program<Message> for SpectrumPlot {
-    type State = PlotState;
-
-    fn update(
+impl SpectrumPlot {
+    /// Disegna il grafico su una superficie qualsiasi: lo schermo o un'esportazione.
+    #[allow(clippy::too_many_lines)]
+    pub fn paint<S: Surface>(
         &self,
-        state: &mut PlotState,
-        event: &Event,
-        bounds: Rectangle,
-        cursor: Cursor,
-    ) -> Option<Action<Message>> {
-        match event {
-            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                state.hover = cursor.position_in(bounds);
-                Some(Action::request_redraw())
-            }
-            Event::Mouse(mouse::Event::CursorLeft) => {
-                state.hover = None;
-                Some(Action::request_redraw())
-            }
-            _ => None,
-        }
-    }
-
-    fn draw(
-        &self,
+        frame: &mut S,
         state: &PlotState,
-        renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: Cursor,
-    ) -> Vec<Geometry> {
+    ) {
         use iced::widget::text::Alignment as A;
-        let mut frame = Frame::new(renderer, bounds.size());
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::SCREEN_BG);
         let text_color = theme::SCREEN_TEXT;
         let muted = Color {
@@ -793,7 +777,7 @@ impl canvas::Program<Message> for SpectrumPlot {
             ..text_color
         };
         let grid = Color::from_rgba(0.6, 0.7, 0.8, 0.14);
-        let label = |frame: &mut Frame, s: String, p: Point, c: Color, ax, size: f32| {
+        let label = |frame: &mut S, s: String, p: Point, c: Color, ax, size: f32| {
             frame.fill_text(Text {
                 content: s,
                 position: p,
@@ -807,14 +791,14 @@ impl canvas::Program<Message> for SpectrumPlot {
         };
         if !self.valid {
             label(
-                &mut frame,
+                frame,
                 "Correggi i campi in rosso a sinistra.".into(),
                 Point::new(14.0, 16.0),
                 muted,
                 A::Left,
                 13.0,
             );
-            return vec![frame.into_geometry()];
+            return;
         }
         let plot = Rectangle {
             x: 64.0,
@@ -857,7 +841,7 @@ impl canvas::Program<Message> for SpectrumPlot {
                 );
                 if b - a > 40.0 {
                     label(
-                        &mut frame,
+                        frame,
                         name.into(),
                         Point::new((a + b) / 2.0, plot.y + plot.height - 10.0),
                         Color::from_rgba(0.38, 0.65, 0.98, 0.8),
@@ -890,7 +874,7 @@ impl canvas::Program<Message> for SpectrumPlot {
                         _ => 39,
                     };
                     label(
-                        &mut frame,
+                        frame,
                         format!("{ch}"),
                         Point::new(x, plot.y + 22.0),
                         Color::from_rgba(0.98, 0.8, 0.08, 0.9),
@@ -910,7 +894,7 @@ impl canvas::Program<Message> for SpectrumPlot {
                 Stroke::default().with_color(grid).with_width(1.0),
             );
             label(
-                &mut frame,
+                frame,
                 format!("{v:.0}"),
                 Point::new(plot.x - 6.0, y),
                 muted,
@@ -920,7 +904,7 @@ impl canvas::Program<Message> for SpectrumPlot {
             v += 10.0;
         }
         label(
-            &mut frame,
+            frame,
             "dBm".into(),
             Point::new(plot.x - 6.0, plot.y - 14.0),
             muted,
@@ -936,7 +920,7 @@ impl canvas::Program<Message> for SpectrumPlot {
                 Stroke::default().with_color(grid).with_width(1.0),
             );
             label(
-                &mut frame,
+                frame,
                 format_si(f, "Hz"),
                 Point::new(x, plot.y + plot.height + 12.0),
                 muted,
@@ -975,7 +959,7 @@ impl canvas::Program<Message> for SpectrumPlot {
                 .with_width(1.0),
         );
         label(
-            &mut frame,
+            frame,
             format!("rumore {:.0} dBm", self.floor),
             Point::new(plot.x + plot.width - 4.0, floor_y - 10.0),
             muted,
@@ -1018,14 +1002,7 @@ impl canvas::Program<Message> for SpectrumPlot {
                 .iter()
                 .all(|(px, py)| (px - x).abs() > w || (py - (y - 12.0)).abs() > 13.0);
             if free && y - 12.0 > plot.y + 6.0 {
-                label(
-                    &mut frame,
-                    name,
-                    Point::new(x, y - 12.0),
-                    c,
-                    A::Center,
-                    10.5,
-                );
+                label(frame, name, Point::new(x, y - 12.0), c, A::Center, 10.5);
                 placed.push((x, y - 12.0));
             }
         }
@@ -1038,7 +1015,7 @@ impl canvas::Program<Message> for SpectrumPlot {
                 line_color(o),
             );
             label(
-                &mut frame,
+                frame,
                 s.into(),
                 Point::new(lx + 12.0, 16.0),
                 muted,
@@ -1072,7 +1049,7 @@ impl canvas::Program<Message> for SpectrumPlot {
                     .with_width(1.0),
             );
             label(
-                &mut frame,
+                frame,
                 content,
                 Point::new(bounds.width - 18.0, 16.0),
                 text_color,
@@ -1080,6 +1057,42 @@ impl canvas::Program<Message> for SpectrumPlot {
                 12.0,
             );
         }
+    }
+}
+
+impl canvas::Program<Message> for SpectrumPlot {
+    type State = PlotState;
+
+    fn update(
+        &self,
+        state: &mut PlotState,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Option<Action<Message>> {
+        match event {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                state.hover = cursor.position_in(bounds);
+                Some(Action::request_redraw())
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                state.hover = None;
+                Some(Action::request_redraw())
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        state: &PlotState,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        self.paint(&mut frame, state, theme, bounds, cursor);
         vec![frame.into_geometry()]
     }
 }
@@ -1111,3 +1124,5 @@ mod tests {
         assert!(im.dbm > -65.0, "{}", im.dbm);
     }
 }
+
+crate::paintable!(SpectrumPlot, PlotState);

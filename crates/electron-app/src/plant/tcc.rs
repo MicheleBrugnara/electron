@@ -7,6 +7,7 @@ use iced::{Color, Point, Rectangle, Renderer, Size, Theme};
 
 use electron_core::units::format_si;
 
+use crate::export::Surface;
 use crate::{theme, Message};
 
 /// Una fascia: per ogni corrente il tempo minimo e massimo di intervento.
@@ -63,38 +64,17 @@ fn time_label(t: f64) -> String {
     }
 }
 
-impl canvas::Program<Message> for Tcc {
-    type State = TccState;
-
-    fn update(
+impl Tcc {
+    /// Disegna il grafico su una superficie qualsiasi: lo schermo o un'esportazione.
+    #[allow(clippy::too_many_lines)]
+    pub fn paint<S: Surface>(
         &self,
-        state: &mut TccState,
-        event: &Event,
-        bounds: Rectangle,
-        cursor: Cursor,
-    ) -> Option<Action<Message>> {
-        match event {
-            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                state.hover = cursor.position_in(bounds);
-                Some(Action::request_redraw())
-            }
-            Event::Mouse(mouse::Event::CursorLeft) => {
-                state.hover = None;
-                Some(Action::request_redraw())
-            }
-            _ => None,
-        }
-    }
-
-    fn draw(
-        &self,
+        frame: &mut S,
         state: &TccState,
-        renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: Cursor,
-    ) -> Vec<Geometry> {
-        let mut frame = Frame::new(renderer, bounds.size());
+    ) {
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), theme::SCREEN_BG);
         let text_color = theme::SCREEN_TEXT;
         let muted = Color {
@@ -103,7 +83,7 @@ impl canvas::Program<Message> for Tcc {
         };
         let grid = Color::from_rgba(0.6, 0.7, 0.8, 0.1);
         let grid_strong = Color::from_rgba(0.6, 0.7, 0.8, 0.28);
-        let label = |f: &mut Frame, s: String, p: Point, c: Color, ax| {
+        let label = |f: &mut S, s: String, p: Point, c: Color, ax| {
             f.fill_text(Text {
                 content: s,
                 position: p,
@@ -145,7 +125,7 @@ impl canvas::Program<Message> for Tcc {
                 );
                 if m == 1 {
                     label(
-                        &mut frame,
+                        frame,
                         format_si(v, self.unit),
                         Point::new(x, plot.y + plot.height + 12.0),
                         muted,
@@ -169,7 +149,7 @@ impl canvas::Program<Message> for Tcc {
                 );
                 if m == 1 {
                     label(
-                        &mut frame,
+                        frame,
                         time_label(v),
                         Point::new(plot.x - 6.0, y),
                         muted,
@@ -270,7 +250,7 @@ impl canvas::Program<Message> for Tcc {
                 },
             );
             label(
-                &mut frame,
+                frame,
                 mk.label.clone(),
                 Point::new(x + 4.0, plot.y + 10.0 + 14.0 * k as f32),
                 mk.color,
@@ -306,7 +286,7 @@ impl canvas::Program<Message> for Tcc {
             .collect();
         for (name, color) in names.iter().rev() {
             label(
-                &mut frame,
+                frame,
                 (*name).clone(),
                 Point::new(x, 15.0),
                 *color,
@@ -361,7 +341,7 @@ impl canvas::Program<Message> for Tcc {
                 );
                 for (k, l) in lines.into_iter().enumerate() {
                     label(
-                        &mut frame,
+                        frame,
                         l,
                         Point::new(pos.x + 8.0, pos.y + 12.0 + 16.0 * k as f32),
                         text_color,
@@ -370,6 +350,44 @@ impl canvas::Program<Message> for Tcc {
                 }
             }
         }
+    }
+}
+
+impl canvas::Program<Message> for Tcc {
+    type State = TccState;
+
+    fn update(
+        &self,
+        state: &mut TccState,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Option<Action<Message>> {
+        match event {
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                state.hover = cursor.position_in(bounds);
+                Some(Action::request_redraw())
+            }
+            Event::Mouse(mouse::Event::CursorLeft) => {
+                state.hover = None;
+                Some(Action::request_redraw())
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        state: &TccState,
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        self.paint(&mut frame, state, theme, bounds, cursor);
         vec![frame.into_geometry()]
     }
 }
+
+crate::paintable!(Tcc, TccState);
