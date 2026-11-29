@@ -680,9 +680,9 @@ impl ImportState {
             space::horizontal(),
             widgets::labeled_button(
                 icons::Glyph::Book,
-                "Analisi spettrale",
+                "Segnali reali",
                 icons::Tone::Normal,
-                Some(Message::ShowSheet("analisi-spettrale")),
+                Some(Message::ShowSheet("segnali-reali")),
                 theme::ghost,
             ),
         ]

@@ -89,6 +89,7 @@ pub const SHEETS: &[&str] = &[
     "wavelet",
     "campionamento",
     "convoluzione",
+    "segnali-reali",
 ];
 
 impl DspState {
@@ -139,6 +140,19 @@ impl DspState {
         self.tool = DspTool::Import;
         let _ = self.import.update(importview::Msg::Loaded(r));
         self.import.refresh(self.filters.designed());
+    }
+
+    /// La scheda di teoria dello strumento aperto.
+    pub fn sheet(&self) -> &'static str {
+        match self.tool {
+            DspTool::Filters => "filtri-digitali",
+            DspTool::ZPlane => "trasformata-z",
+            DspTool::Fft | DspTool::Stft => "analisi-spettrale",
+            DspTool::Wavelet => "wavelet",
+            DspTool::Sampling => "campionamento",
+            DspTool::Conv => "convoluzione",
+            DspTool::Import => "segnali-reali",
+        }
     }
 
     /// Il titolo nella barra in alto.

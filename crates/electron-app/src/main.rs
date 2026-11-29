@@ -1253,6 +1253,15 @@ impl App {
         self.refresh_fields();
     }
 
+    /// La scheda di teoria dello strumento aperto, fuori dallo schema.
+    fn context_sheet(&self) -> Option<&'static str> {
+        match self.workspace {
+            Workspace::Schema => None,
+            Workspace::Dsp => Some(self.dsp.sheet()),
+            w => area_sheets(w).first().copied(),
+        }
+    }
+
     fn set_sheet(&mut self, id: &'static str) {
         if let Some(s) = electron_learn::sheet(id) {
             self.sheet_id = id;
@@ -1525,21 +1534,16 @@ impl App {
             Message::ShowWorkspace(w) => {
                 self.workspace = w;
                 self.overlay = None;
-                let sheets: &[&str] = match w {
-                    Workspace::Schema => &[],
-                    Workspace::Rf => &["smith", "lna", "spettro-rf", "antenne"],
-                    Workspace::Power => &["fasori", "trifase", "trasformatore", "motori"],
-                    Workspace::Plant => &["impianti"],
-                    Workspace::Install => &["schemi", "impianti"],
-                    Workspace::Plc => &["plc"],
-                    Workspace::Industry => &["industria-fv", "impianti"],
-                    Workspace::Dsp => dsp::SHEETS,
-                };
+                // La teoria aperta segue l'area: se la scheda non c'entra, si passa a
+                // quella dello strumento aperto.
                 if w != Workspace::Schema
                     && self.panel == Panel::Theory
-                    && !sheets.contains(&self.sheet_id)
+                    && !area_sheets(w).contains(&self.sheet_id)
                 {
-                    self.panel = Panel::Properties;
+                    match self.context_sheet() {
+                        Some(id) => self.set_sheet(id),
+                        None => self.panel = Panel::Properties,
+                    }
                 }
             }
             Message::Rf(m) => return self.rf.update(m),
@@ -1548,7 +1552,14 @@ impl App {
             Message::Industry(m) => return self.industry.update(m),
             Message::Install(m) => return self.install.update(m),
             Message::Plc(m) => return self.plc.update(m),
-            Message::Dsp(m) => return self.dsp.update(m),
+            Message::Dsp(m) => {
+                let before = self.dsp.sheet();
+                let t = self.dsp.update(m);
+                if self.panel == Panel::Theory && self.dsp.sheet() != before {
+                    self.set_sheet(self.dsp.sheet());
+                }
+                return t;
+            }
             Message::DspFromScope => {
                 let (time, traces) = self.scope_traces();
                 let tr: Vec<(String, Vec<f64>)> =
@@ -2010,7 +2021,19 @@ impl App {
                 // Circa 30 fotogrammi al secondo; il tempo esatto non conta.
                 self.anim_time = (self.anim_time + 1.0 / 30.0) % 3600.0;
             }
-            Message::ShowPanel(p) => self.panel = p,
+            Message::ShowPanel(p) => {
+                self.panel = p;
+                // Aprendo la teoria fuori dallo schema si mostra quella dello strumento.
+                if p == Panel::Theory
+                    && self.workspace != Workspace::Schema
+                    && (self.workspace == Workspace::Dsp
+                        || !area_sheets(self.workspace).contains(&self.sheet_id))
+                {
+                    if let Some(id) = self.context_sheet() {
+                        self.set_sheet(id);
+                    }
+                }
+            }
             Message::ShowSheet(id) => {
                 self.set_sheet(id);
                 self.panel = Panel::Theory;
@@ -4128,6 +4151,20 @@ impl App {
         ]
         .spacing(6)
         .into()
+    }
+}
+
+/// Le schede di teoria di ogni area.
+fn area_sheets(w: Workspace) -> &'static [&'static str] {
+    match w {
+        Workspace::Schema => &[],
+        Workspace::Rf => &["smith", "lna", "spettro-rf", "antenne"],
+        Workspace::Power => &["fasori", "trifase", "trasformatore", "motori"],
+        Workspace::Plant => &["impianti"],
+        Workspace::Install => &["schemi", "impianti"],
+        Workspace::Plc => &["plc"],
+        Workspace::Industry => &["industria-fv", "impianti"],
+        Workspace::Dsp => dsp::SHEETS,
     }
 }
 
