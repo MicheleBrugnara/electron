@@ -208,6 +208,20 @@ pub fn validate(netlist: &Netlist) -> Result<(), SimError> {
             {
                 return bad("la capacità deve essere maggiore di zero")
             }
+            ComponentKind::Potentiometer { resistance, .. }
+                if resistance.is_nan() || resistance <= 0.0 =>
+            {
+                return bad("la resistenza del potenziometro deve essere maggiore di zero")
+            }
+            ComponentKind::Lamp { voltage, power } if !(voltage > 0.0 && power > 0.0) => {
+                return bad("tensione e potenza della lampadina devono essere positive")
+            }
+            ComponentKind::Battery {
+                internal_resistance,
+                ..
+            } if internal_resistance.is_nan() || internal_resistance <= 0.0 => {
+                return bad("la resistenza interna della batteria deve essere maggiore di zero")
+            }
             ComponentKind::Inductor { inductance } if inductance.is_nan() || inductance <= 0.0 => {
                 return bad("l'induttanza deve essere maggiore di zero")
             }
@@ -510,6 +524,37 @@ pub(crate) fn assemble(
         match &e.kind {
             ComponentKind::Ground => {}
             ComponentKind::Resistor { resistance } => st.conductance(a, b, 1.0 / resistance),
+            ComponentKind::Switch { .. }
+            | ComponentKind::Lamp { .. }
+            | ComponentKind::Ammeter
+            | ComponentKind::Voltmeter => {
+                let r = e
+                    .kind
+                    .equivalent_resistance()
+                    .expect("componente resistivo");
+                st.conductance(a, b, 1.0 / r);
+            }
+            ComponentKind::Potentiometer {
+                resistance,
+                position,
+            } => {
+                let (ra, rb) = ComponentKind::pot_halves(*resistance, *position);
+                st.conductance(e.nodes[0], e.nodes[1], 1.0 / ra);
+                st.conductance(e.nodes[1], e.nodes[2], 1.0 / rb);
+            }
+            ComponentKind::Battery {
+                voltage,
+                internal_resistance,
+            } => {
+                // Equivalente di Norton: V/r in parallelo a r.
+                let g = 1.0 / internal_resistance;
+                st.conductance(a, b, g);
+                st.current(
+                    b,
+                    a,
+                    mode.source_value(&electron_core::Waveform::Dc(*voltage)) * g,
+                );
+            }
             ComponentKind::Capacitor { capacitance } => {
                 if let Mode::Step {
                     h,
@@ -790,6 +835,29 @@ pub fn terminal_currents(
             match &e.kind {
                 ComponentKind::Ground => vec![0.0],
                 ComponentKind::Resistor { resistance } => two(v / resistance),
+                ComponentKind::Switch { .. }
+                | ComponentKind::Lamp { .. }
+                | ComponentKind::Ammeter
+                | ComponentKind::Voltmeter => two(v / e
+                    .kind
+                    .equivalent_resistance()
+                    .expect("componente resistivo")),
+                ComponentKind::Potentiometer {
+                    resistance,
+                    position,
+                } => {
+                    let (ra, rb) = ComponentKind::pot_halves(*resistance, *position);
+                    let [va, vw, vb] = pin_voltages::<3>(x, e);
+                    let (ia, ib) = ((va - vw) / ra, (vb - vw) / rb);
+                    vec![ia, -(ia + ib), ib]
+                }
+                ComponentKind::Battery {
+                    voltage,
+                    internal_resistance,
+                } => two(
+                    (v - mode.source_value(&electron_core::Waveform::Dc(*voltage)))
+                        / internal_resistance,
+                ),
                 ComponentKind::Capacitor { capacitance } => two(match mode {
                     Mode::Dc { .. } => 0.0,
                     Mode::Step {

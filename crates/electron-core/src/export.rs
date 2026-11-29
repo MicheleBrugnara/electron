@@ -222,6 +222,34 @@ fn physical(kind: &ComponentKind) -> Option<Physical> {
                 }
             }
         }
+        // Gli strumenti di misura non vanno sul circuito stampato.
+        ComponentKind::Ammeter | ComponentKind::Voltmeter => return None,
+        ComponentKind::Switch { .. } => {
+            let mut p = phys(
+                "Button_Switch_THT:SW_Slide_1P2T_CK_OS102011MS2Q",
+                &["2", "1"],
+            );
+            p.note = "deviatore a slitta: si usano il comune (2) e un'uscita (1)";
+            p
+        }
+        // Terminali: estremo A, cursore, estremo B.
+        ComponentKind::Potentiometer { .. } => phys(
+            "Potentiometer_THT:Potentiometer_Bourns_3386P_Vertical",
+            &["1", "2", "3"],
+        ),
+        ComponentKind::Lamp { .. } => {
+            let mut p = phys(HEADER2, &["1", "2"]);
+            p.note = "connettore per la lampadina";
+            p
+        }
+        ComponentKind::Battery { .. } => {
+            let mut p = phys(
+                "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical",
+                &["1", "2"],
+            );
+            p.note = "connettore per il portabatterie (1 = +)";
+            p
+        }
         // Terminali: VCC, GND, TRIG, THR, DIS, OUT. Reset a VCC, CTRL libero.
         ComponentKind::Timer { .. } => Physical {
             footprint: DIP8,
@@ -254,6 +282,12 @@ fn value(kind: &ComponentKind) -> String {
             _ => "Segnale".into(),
         },
         ComponentKind::CurrentSource { .. } => "Ingresso".into(),
+        ComponentKind::Switch { .. } => "SPDT".into(),
+        ComponentKind::Potentiometer { resistance, .. } => ascii(*resistance, "Ω"),
+        ComponentKind::Lamp { voltage, power } => {
+            format!("{} {}", ascii(*voltage, "V"), ascii(*power, "W"))
+        }
+        ComponentKind::Battery { voltage, .. } => ascii(*voltage, "V"),
         _ => catalog::code_of(kind).unwrap_or("?").to_string(),
     }
 }
@@ -267,6 +301,10 @@ fn description(kind: &ComponentKind) -> String {
         }
         ComponentKind::Capacitor { .. } => "Condensatore ceramico".into(),
         ComponentKind::Inductor { .. } => "Induttore".into(),
+        ComponentKind::Switch { .. } => "Deviatore a slitta".into(),
+        ComponentKind::Potentiometer { .. } => "Trimmer multigiro 3386P".into(),
+        ComponentKind::Lamp { .. } => "Lampadina a incandescenza".into(),
+        ComponentKind::Battery { .. } => "Batteria con portabatterie".into(),
         ComponentKind::VoltageSource { .. }
         | ComponentKind::CurrentSource { .. }
         | ComponentKind::LogicOutput { .. } => "Connettore a 2 poli, passo 2,54 mm".into(),

@@ -87,6 +87,7 @@ pub fn component_at(components: &[Component], x: f32, y: f32) -> Option<&Compone
                 ComponentKind::LogicGate { .. } => (-2.6, 2.6, -1.8, 1.8),
                 ComponentKind::FlipFlop { .. } => (-2.6, 2.6, -2.2, 2.2),
                 ComponentKind::Timer { .. } => (-3.4, 3.4, -3.4, 3.4),
+                ComponentKind::Potentiometer { .. } => (-1.6, 1.6, -2.0, 1.1),
                 _ => (-1.6, 1.6, -1.1, 1.1),
             };
             (x0..=x1).contains(&lx) && (y0..=y1).contains(&ly)
@@ -427,6 +428,23 @@ impl canvas::Program<Message> for Editor<'_> {
                     }
                 }
             }
+            // Lampadina: un alone giallo che cresce con la potenza dissipata.
+            if let ComponentKind::Lamp { power, .. } = c.kind {
+                let p = app
+                    .component_current(c.id)
+                    .zip(app.component_voltage(c.id))
+                    .map_or(0.0, |(i, v)| i * v);
+                let k = ((p / power).sqrt() as f32).clamp(0.0, 1.2);
+                if k > 0.05 {
+                    let center = place.point(0.0, 0.0);
+                    for (r, a) in [(2.6, 0.08), (1.8, 0.14), (1.1, 0.22)] {
+                        frame.fill(
+                            &Path::circle(center, r * unit * (0.6 + 0.4 * k)),
+                            Color::from_rgba(1.0, 0.82, 0.3, a * k.min(1.0)),
+                        );
+                    }
+                }
+            }
             let color = if selected { accent } else { ink };
             symbols::draw(&mut frame, c, &place, color, stroke_w);
             // Terminali non collegati: un cerchietto vuoto, per vedere cosa manca.
@@ -438,7 +456,17 @@ impl canvas::Program<Message> for Editor<'_> {
                     );
                 }
             }
-            let lines = vec![c.name.clone(), crate::parts::short_value(&c.kind)];
+            // Gli strumenti mostrano la misura al posto del valore.
+            let value = match c.kind {
+                ComponentKind::Ammeter => app
+                    .component_current(c.id)
+                    .map_or("—".into(), |i| format_si(i, "A")),
+                ComponentKind::Voltmeter => app
+                    .component_voltage(c.id)
+                    .map_or("—".into(), |v| format_si(v, "V")),
+                _ => crate::parts::short_value(&c.kind),
+            };
+            let lines = vec![c.name.clone(), value];
             symbols::label(
                 &mut frame,
                 c,

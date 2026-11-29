@@ -325,6 +325,8 @@ pub enum Message {
     ShowOverlay(Option<Overlay>),
     WelcomeOnStart(bool),
     ToggleInstruments,
+    /// Apre o chiude l'interruttore selezionato.
+    ToggleSwitch,
 }
 
 pub struct App {
@@ -386,6 +388,9 @@ pub struct App {
     collapsed: std::collections::BTreeSet<&'static str>,
     overlay: Option<Overlay>,
     show_instruments: bool,
+    /// Interruttore già selezionato su cui si è premuto: se non si trascina, il rilascio
+    /// lo commuta.
+    press_toggle: Option<ComponentId>,
 }
 
 /// I fili com'erano all'inizio di un trascinamento e, per quelli collegati al componente,
@@ -493,6 +498,7 @@ impl App {
             collapsed: std::collections::BTreeSet::new(),
             overlay: None,
             show_instruments: true,
+            press_toggle: None,
         };
         // ELECTRON_TEMA=chiaro|scuro sceglie il tema senza toccare le preferenze.
         match std::env::var("ELECTRON_TEMA").as_deref() {
@@ -605,6 +611,7 @@ impl App {
                     Some(Message::ShowOverlay(Some(Overlay::Shortcuts)))
                 }
                 Key::Character("i") => Some(Message::ToggleCurrents),
+                Key::Named(Named::Space) => Some(Message::ToggleSwitch),
                 Key::Character("r") => Some(Message::Rotate),
                 Key::Character("w") => Some(Message::SelectTool(Tool::Wire)),
                 Key::Character("p") => Some(Message::SelectTool(Tool::Probe)),
@@ -675,6 +682,13 @@ impl App {
         let (n, op) = self.dc_ok()?;
         let idx = n.elements.iter().position(|e| e.component == id)?;
         op.terminal_currents.get(idx)?.first().copied()
+    }
+
+    /// La tensione tra il primo e il secondo terminale di un componente.
+    pub fn component_voltage(&self, id: ComponentId) -> Option<f64> {
+        let (n, op) = self.dc_ok()?;
+        let e = n.elements.iter().find(|e| e.component == id)?;
+        Some(op.voltage(e.nodes[0]) - op.voltage(*e.nodes.get(1)?))
     }
 
     /// Tensione, corrente e potenza di un componente, come le misurerebbe un multimetro.
@@ -838,6 +852,35 @@ impl App {
                     fa(i[0])
                 )
             }
+            ComponentKind::Ammeter => format!("{}\nI = {}", e.name, fa(i[0])),
+            ComponentKind::Voltmeter => format!("{}\nV = {}", e.name, fv(v(0) - v(1))),
+            ComponentKind::Switch { closed } => format!(
+                "{} · {}\nV = {}\nI = {}",
+                e.name,
+                if *closed { "chiuso" } else { "aperto" },
+                fv(v(0) - v(1)),
+                fa(i[0])
+            ),
+            ComponentKind::Lamp { power, .. } => {
+                let p = (v(0) - v(1)) * i[0];
+                format!(
+                    "{} · {:.0}% della potenza nominale\nV = {}\nI = {}\nP = {}",
+                    e.name,
+                    100.0 * p / power,
+                    fv(v(0) - v(1)),
+                    fa(i[0]),
+                    fw(p)
+                )
+            }
+            ComponentKind::Potentiometer { .. } => format!(
+                "{}\nV(A–cursore) = {}\nV(cursore–B) = {}\nV cursore = {}\nI(A) = {}\nI(B) = {}",
+                e.name,
+                fv(v(0) - v(1)),
+                fv(v(1) - v(2)),
+                fv(v(1)),
+                fa(i[0]),
+                fa(i[2])
+            ),
             _ => {
                 let volt = v(0) - v(1);
                 let p = volt * i[0];
@@ -1236,6 +1279,12 @@ impl App {
                             let double = self.last_click.is_some_and(|(last, t)| {
                                 last == id && now.duration_since(t).as_millis() < 450
                             });
+                            let is_switch = self
+                                .schematic
+                                .component(id)
+                                .is_some_and(|c| matches!(c.kind, ComponentKind::Switch { .. }));
+                            self.press_toggle =
+                                (is_switch && self.selected == Some(id)).then_some(id);
                             self.select(Some(id));
                             if double {
                                 self.last_click = None;
@@ -1326,8 +1375,16 @@ impl App {
                     self.select_area(a, b);
                 }
                 self.drag_wires = None;
-                if self.dragging.take().is_some() && self.moved {
+                let moved = self.moved;
+                if self.dragging.take().is_some() && moved {
                     self.changed();
+                }
+                if let Some(id) = self.press_toggle.take() {
+                    if !moved && self.selected == Some(id) {
+                        // Il doppio clic non deve scattare dopo una commutazione.
+                        self.last_click = None;
+                        return self.update(Message::ToggleSwitch);
+                    }
                 }
             }
             Message::CloseDialog => self.dialog = None,
@@ -1605,6 +1662,26 @@ impl App {
                 self.prefs.save();
             }
             Message::ToggleInstruments => self.show_instruments = !self.show_instruments,
+            Message::ToggleSwitch => {
+                let toggled = self
+                    .selected
+                    .and_then(|id| self.schematic.component_mut(id))
+                    .and_then(|c| match &mut c.kind {
+                        ComponentKind::Switch { closed } => {
+                            *closed = !*closed;
+                            Some(*closed)
+                        }
+                        _ => None,
+                    });
+                if let Some(closed) = toggled {
+                    self.changed();
+                    self.status = Some(if closed {
+                        "Interruttore chiuso".into()
+                    } else {
+                        "Interruttore aperto".into()
+                    });
+                }
+            }
         }
         Task::none()
     }
@@ -2560,6 +2637,28 @@ impl App {
                         .style(theme::text_muted),
                 );
                 col = col.push(space::vertical().height(4));
+            }
+            ComponentKind::Switch { closed } => {
+                col = col.push(label("Stato".into()));
+                col = col.push(
+                    widgets::labeled_button(
+                        icons::Glyph::Rotate,
+                        if *closed {
+                            "Chiuso: fai clic per aprire"
+                        } else {
+                            "Aperto: fai clic per chiudere"
+                        },
+                        icons::Tone::Accent,
+                        Some(Message::ToggleSwitch),
+                        theme::secondary,
+                    )
+                    .width(Length::Fill),
+                );
+                col = col.push(
+                    text("Anche Spazio, o un clic sul simbolo quando è già selezionato.")
+                        .size(theme::TEXT_XS)
+                        .style(theme::text_muted),
+                );
             }
             ComponentKind::VoltageSource { waveform }
             | ComponentKind::CurrentSource { waveform } => {

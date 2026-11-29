@@ -465,6 +465,64 @@ pub enum ComponentKind {
     FlipFlop { model: LogicFamily },
     /// Timer 555: terminali VCC, GND, TRIG, THR, DIS, OUT.
     Timer { model: TimerModel },
+    /// Interruttore (deviatore a una via): chiuso è una resistenza di contatto di
+    /// [`SWITCH_ON_RESISTANCE`], aperto una di [`SWITCH_OFF_RESISTANCE`].
+    Switch { closed: bool },
+    /// Potenziometro: terminali estremo A, cursore, estremo B. `position` va da 0 (cursore
+    /// su A) a 1 (cursore su B).
+    Potentiometer { resistance: f64, position: f64 },
+    /// Lampadina a incandescenza con i dati di targa (tensione e potenza nominali). Il
+    /// filamento è modellato come una resistenza costante `V²/P` (a caldo).
+    Lamp { voltage: f64, power: f64 },
+    /// Batteria: generatore di tensione con resistenza interna. Terminale 0 = positivo.
+    Battery {
+        voltage: f64,
+        internal_resistance: f64,
+    },
+    /// Amperometro ideale da banco: una resistenza di [`AMMETER_RESISTANCE`] in serie.
+    Ammeter,
+    /// Voltmetro: la resistenza d'ingresso di un multimetro digitale,
+    /// [`VOLTMETER_RESISTANCE`]. Terminale 0 = puntale rosso.
+    Voltmeter,
+}
+
+/// Resistenza di un interruttore chiuso (Ω).
+pub const SWITCH_ON_RESISTANCE: f64 = 0.01;
+/// Resistenza di un interruttore aperto (Ω).
+pub const SWITCH_OFF_RESISTANCE: f64 = 1e9;
+/// Resistenza interna dell'amperometro (Ω).
+pub const AMMETER_RESISTANCE: f64 = 1e-3;
+/// Resistenza d'ingresso del voltmetro (Ω), come un multimetro digitale.
+pub const VOLTMETER_RESISTANCE: f64 = 10e6;
+/// Resistenza minima di un tratto di potenziometro, per non dividere per zero (Ω).
+pub const POT_MIN_RESISTANCE: f64 = 1e-3;
+
+impl ComponentKind {
+    /// Le due resistenze di un potenziometro: da A al cursore e dal cursore a B.
+    pub fn pot_halves(resistance: f64, position: f64) -> (f64, f64) {
+        let p = position.clamp(0.0, 1.0);
+        (
+            (resistance * p).max(POT_MIN_RESISTANCE),
+            (resistance * (1.0 - p)).max(POT_MIN_RESISTANCE),
+        )
+    }
+
+    /// La resistenza equivalente dei componenti a due terminali che si comportano come
+    /// resistori (interruttore, lampadina, strumenti di misura).
+    pub fn equivalent_resistance(&self) -> Option<f64> {
+        match *self {
+            ComponentKind::Resistor { resistance } => Some(resistance),
+            ComponentKind::Switch { closed } => Some(if closed {
+                SWITCH_ON_RESISTANCE
+            } else {
+                SWITCH_OFF_RESISTANCE
+            }),
+            ComponentKind::Lamp { voltage, power } => Some(voltage * voltage / power),
+            ComponentKind::Ammeter => Some(AMMETER_RESISTANCE),
+            ComponentKind::Voltmeter => Some(VOLTMETER_RESISTANCE),
+            _ => None,
+        }
+    }
 }
 
 impl ComponentKind {
@@ -476,7 +534,8 @@ impl ComponentKind {
             | ComponentKind::Mosfet { .. }
             | ComponentKind::OpAmp { .. }
             | ComponentKind::Regulator { .. }
-            | ComponentKind::GateDriver { .. } => 3,
+            | ComponentKind::GateDriver { .. }
+            | ComponentKind::Potentiometer { .. } => 3,
             ComponentKind::LogicGate { function, .. } => function.inputs() + 1,
             ComponentKind::FlipFlop { .. } => 4,
             ComponentKind::Timer { .. } => 6,
@@ -502,6 +561,12 @@ impl ComponentKind {
             | ComponentKind::FlipFlop { .. }
             | ComponentKind::Timer { .. } => "U",
             ComponentKind::LogicOutput { .. } => "IO",
+            ComponentKind::Switch { .. } => "S",
+            ComponentKind::Potentiometer { .. } => "RV",
+            ComponentKind::Lamp { .. } => "LA",
+            ComponentKind::Battery { .. } => "BT",
+            ComponentKind::Ammeter => "A",
+            ComponentKind::Voltmeter => "VM",
         }
     }
 
@@ -533,6 +598,12 @@ impl ComponentKind {
             ComponentKind::LogicGate { function, .. } => function.name(),
             ComponentKind::FlipFlop { .. } => "Flip-flop D",
             ComponentKind::Timer { .. } => "Timer 555",
+            ComponentKind::Switch { .. } => "Interruttore",
+            ComponentKind::Potentiometer { .. } => "Potenziometro",
+            ComponentKind::Lamp { .. } => "Lampadina",
+            ComponentKind::Battery { .. } => "Batteria",
+            ComponentKind::Ammeter => "Amperometro",
+            ComponentKind::Voltmeter => "Voltmetro",
         }
     }
 
@@ -557,6 +628,9 @@ impl ComponentKind {
             ComponentKind::LogicGate { .. } => &["ingresso A", "ingresso B", "uscita"],
             ComponentKind::FlipFlop { .. } => &["D", "CLK", "Q", "Q̄"],
             ComponentKind::Timer { .. } => &["VCC", "GND", "TRIG", "THR", "DIS", "OUT"],
+            ComponentKind::Potentiometer { .. } => &["estremo A", "cursore", "estremo B"],
+            ComponentKind::Battery { .. } => &["+", "−"],
+            ComponentKind::Ammeter | ComponentKind::Voltmeter => &["+", "−"],
             _ => &["1", "2"],
         }
     }

@@ -90,6 +90,70 @@ pub fn draw(frame: &mut Frame, c: &Component, p: &Placement, color: Color, width
                 stroke(),
             );
         }
+        ComponentKind::Potentiometer { .. } => {
+            frame.stroke(&p.line(-2.0, 0.0, -1.2, 0.0), stroke());
+            frame.stroke(&p.line(1.2, 0.0, 2.0, 0.0), stroke());
+            frame.stroke(
+                &p.polygon(&[(-1.2, -0.45), (1.2, -0.45), (1.2, 0.45), (-1.2, 0.45)]),
+                stroke(),
+            );
+            // Il cursore: una freccia che scende sul resistore.
+            frame.stroke(&p.line(0.0, -2.0, 0.0, -0.95), stroke());
+            frame.fill(
+                &p.polygon(&[(0.0, -0.5), (-0.28, -1.0), (0.28, -1.0)]),
+                color,
+            );
+        }
+        ComponentKind::Switch { closed } => {
+            frame.stroke(&p.line(-2.0, 0.0, -1.0, 0.0), stroke());
+            frame.stroke(&p.line(1.0, 0.0, 2.0, 0.0), stroke());
+            let r = 0.16 * p.unit;
+            frame.fill(&Path::circle(p.point(-1.0, 0.0), r), color);
+            frame.stroke(&Path::circle(p.point(1.0, 0.0), r), stroke());
+            if *closed {
+                frame.stroke(&p.line(-1.0, 0.0, 0.9, -0.12), stroke());
+            } else {
+                frame.stroke(&p.line(-1.0, 0.0, 0.85, -0.85), stroke());
+            }
+        }
+        ComponentKind::Lamp { .. } => {
+            frame.stroke(&p.line(-2.0, 0.0, -0.9, 0.0), stroke());
+            frame.stroke(&p.line(0.9, 0.0, 2.0, 0.0), stroke());
+            frame.stroke(&Path::circle(p.point(0.0, 0.0), 0.9 * p.unit), stroke());
+            let d = 0.9 * std::f32::consts::FRAC_1_SQRT_2;
+            frame.stroke(&p.line(-d, -d, d, d), stroke());
+            frame.stroke(&p.line(-d, d, d, -d), stroke());
+        }
+        ComponentKind::Battery { .. } => {
+            // Due celle: piastra lunga (+) e corta e spessa (−).
+            frame.stroke(&p.line(-2.0, 0.0, -0.55, 0.0), stroke());
+            frame.stroke(&p.line(0.55, 0.0, 2.0, 0.0), stroke());
+            for x in [-0.55, 0.15] {
+                frame.stroke(&p.line(x, -0.85, x, 0.85), stroke());
+                frame.stroke(
+                    &p.line(x + 0.4, -0.42, x + 0.4, 0.42),
+                    stroke().with_width(width * 2.0),
+                );
+            }
+            frame.stroke(&p.line(-0.15, 0.0, 0.15, 0.0), stroke());
+            // Il segno + accanto al polo positivo.
+            frame.stroke(&p.line(-1.25, -0.6, -0.85, -0.6), stroke());
+            frame.stroke(&p.line(-1.05, -0.8, -1.05, -0.4), stroke());
+        }
+        ComponentKind::Ammeter | ComponentKind::Voltmeter => {
+            frame.stroke(&p.line(-2.0, 0.0, -1.0, 0.0), stroke());
+            frame.stroke(&p.line(1.0, 0.0, 2.0, 0.0), stroke());
+            frame.stroke(&Path::circle(p.point(0.0, 0.0), p.unit), stroke());
+            let letter = if matches!(c.kind, ComponentKind::Ammeter) {
+                "A"
+            } else {
+                "V"
+            };
+            big_text(frame, p, 0.0, 0.0, letter, color);
+            // Il + sul terminale rosso.
+            frame.stroke(&p.line(-1.55, -0.55, -1.15, -0.55), stroke());
+            frame.stroke(&p.line(-1.35, -0.75, -1.35, -0.35), stroke());
+        }
         ComponentKind::Capacitor { .. } => {
             frame.stroke(&p.line(-2.0, 0.0, -0.25, 0.0), stroke());
             frame.stroke(&p.line(0.25, 0.0, 2.0, 0.0), stroke());
@@ -530,6 +594,10 @@ pub fn extent(kind: &ComponentKind) -> (f32, f32, f32, f32) {
             (-2.0, 2.0, -1.0, 1.0)
         }
         ComponentKind::Diode { .. } => (-2.0, 2.0, -1.5, 0.9),
+        ComponentKind::Potentiometer { .. } => (-2.0, 2.0, -2.0, 0.9),
+        ComponentKind::Lamp { .. } | ComponentKind::Ammeter | ComponentKind::Voltmeter => {
+            (-2.0, 2.0, -1.0, 1.0)
+        }
         _ => (-2.0, 2.0, -0.9, 0.9),
     }
 }
@@ -619,8 +687,22 @@ pub fn label(
     }
     // Sopra il simbolo se orizzontale, a destra se verticale.
     let vertical = matches!(c.rotation, Rotation::R90 | Rotation::R270);
+    // Il cursore del potenziometro esce da un lato: l'etichetta va dall'altro.
+    let wiper_side = match (&c.kind, c.rotation) {
+        (ComponentKind::Potentiometer { .. }, Rotation::R90) => -1.0,
+        (ComponentKind::Potentiometer { .. }, Rotation::R270) => 1.0,
+        _ => 0.0,
+    };
     for (i, line) in lines.iter().enumerate() {
-        let (pos, align) = if vertical {
+        let (pos, align) = if vertical && wiper_side < 0.0 {
+            (
+                Point::new(
+                    p.center.x - 1.3 * p.unit,
+                    p.center.y + (i as f32 - (lines.len() as f32 - 1.0) / 2.0) * size * 1.25,
+                ),
+                iced::widget::text::Alignment::Right,
+            )
+        } else if vertical {
             (
                 Point::new(
                     p.center.x + 1.3 * p.unit,
