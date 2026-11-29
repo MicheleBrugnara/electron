@@ -1,0 +1,19 @@
+//! # electron-rf
+//!
+//! I calcoli a radiofrequenza di ElectrON, separati dall'interfaccia perché si possano
+//! provare con i test:
+//!
+//! - [`Complex`]: i numeri complessi con cui si scrivono impedenze e coefficienti di
+//!   riflessione;
+//! - [`smith`]: passaggio tra impedenza e coefficiente di riflessione Γ, VSWR, return loss;
+//! - [`network`]: una catena di elementi (in serie, in parallelo, tratti di linea) davanti
+//!   a un carico, con il percorso che ciascuno disegna sulla carta di Smith;
+//! - [`matching`]: le reti di adattamento a L calcolate in modo esatto, con i valori reali
+//!   più vicini delle serie di componenti in commercio.
+
+mod complex;
+pub mod matching;
+pub mod network;
+pub mod smith;
+
+pub use complex::Complex;

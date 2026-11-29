@@ -38,6 +38,10 @@ pub enum Glyph {
     Layers,
     Sparkle,
     Info,
+    /// Antenna con le onde: l'area RF.
+    Antenna,
+    /// Carta di Smith stilizzata.
+    Smith,
 }
 
 /// Il colore di un'icona.
@@ -444,6 +448,22 @@ pub fn draw(frame: &mut Frame, g: Glyph, k: f32, color: Color, width: f32) {
             });
             frame.fill(&star, Color { a: 0.18, ..color });
             s(star, frame);
+        }
+        Glyph::Antenna => {
+            s(poly(&[(12.0, 10.0), (12.0, 21.0)], false), frame);
+            s(poly(&[(8.0, 21.0), (16.0, 21.0)], false), frame);
+            frame.fill(&Path::circle(p(12.0, 9.0), 1.6 * k), color);
+            s(arc(12.0, 9.0, 4.5, 140.0, 220.0), frame);
+            s(arc(12.0, 9.0, 4.5, -40.0, 40.0), frame);
+            s(arc(12.0, 9.0, 8.0, 145.0, 215.0), frame);
+            s(arc(12.0, 9.0, 8.0, -35.0, 35.0), frame);
+        }
+        Glyph::Smith => {
+            s(Path::circle(p(12.0, 12.0), 9.0 * k), frame);
+            s(Path::circle(p(15.0, 12.0), 6.0 * k), frame);
+            s(poly(&[(3.0, 12.0), (21.0, 12.0)], false), frame);
+            s(arc(21.0, 3.0, 9.0, 90.0, 180.0), frame);
+            s(arc(21.0, 21.0, 9.0, 180.0, 270.0), frame);
         }
         Glyph::Info => {
             s(Path::circle(p(12.0, 12.0), 9.0 * k), frame);

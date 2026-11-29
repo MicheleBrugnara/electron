@@ -713,6 +713,7 @@ version = "0.1.0"
 dependencies = [
  "electron-core",
  "electron-learn",
+ "electron-rf",
  "electron-sim",
  "iced",
  "rfd",
@@ -729,6 +730,10 @@ dependencies = [
 
 [[package]]
 name = "electron-learn"
+version = "0.1.0"
+
+[[package]]
+name = "electron-rf"
 version = "0.1.0"
 
 [[package]]
