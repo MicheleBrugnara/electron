@@ -372,6 +372,8 @@ pub enum Message {
     Install(install::Msg),
     Plc(plc::Msg),
     Dsp(dsp::Msg),
+    /// Le tracce dell'oscilloscopio nello strumento "Il tuo segnale".
+    DspFromScope,
 }
 
 pub struct App {
@@ -781,7 +783,8 @@ impl App {
             }
         }
         // ELECTRON_AREA=segnali apre l'area segnali; ELECTRON_SEGNALI=n sceglie lo strumento
-        // (0 filtri, 1 piano Z, 2 FFT, 3 spettrogramma, 4 wavelet, 5 campionamento, 6 convoluzione), ELECTRON_SEGNALI_ESEMPIO=n l'esempio.
+        // (0 filtri, 1 piano Z, 2 FFT, 3 spettrogramma, 4 wavelet, 5 campionamento, 6 convoluzione, 7 il tuo segnale),
+        // ELECTRON_SEGNALI_ESEMPIO=n l'esempio.
         if area == "segnali" {
             app.workspace = Workspace::Dsp;
             app.overlay = None;
@@ -791,6 +794,10 @@ impl App {
             }
             if let Some(e) = n("ELECTRON_SEGNALI_ESEMPIO") {
                 let _ = app.dsp.update(dsp::example(e));
+            }
+            // ELECTRON_SEGNALI_FILTRO=1: nel "tuo segnale", il filtro consigliato.
+            if std::env::var("ELECTRON_SEGNALI_FILTRO").as_deref() == Ok("1") {
+                let _ = app.dsp.update(dsp::suggest_filter());
             }
         }
         if area == "monofase" || area == "trifase" {
@@ -1246,6 +1253,15 @@ impl App {
         self.refresh_fields();
     }
 
+    /// La scheda di teoria dello strumento aperto, fuori dallo schema.
+    fn context_sheet(&self) -> Option<&'static str> {
+        match self.workspace {
+            Workspace::Schema => None,
+            Workspace::Dsp => Some(self.dsp.sheet()),
+            w => area_sheets(w).first().copied(),
+        }
+    }
+
     fn set_sheet(&mut self, id: &'static str) {
         if let Some(s) = electron_learn::sheet(id) {
             self.sheet_id = id;
@@ -1518,21 +1534,16 @@ impl App {
             Message::ShowWorkspace(w) => {
                 self.workspace = w;
                 self.overlay = None;
-                let sheets: &[&str] = match w {
-                    Workspace::Schema => &[],
-                    Workspace::Rf => &["smith", "lna", "spettro-rf", "antenne"],
-                    Workspace::Power => &["fasori", "trifase", "trasformatore", "motori"],
-                    Workspace::Plant => &["impianti"],
-                    Workspace::Install => &["schemi", "impianti"],
-                    Workspace::Plc => &["plc"],
-                    Workspace::Industry => &["industria-fv", "impianti"],
-                    Workspace::Dsp => dsp::SHEETS,
-                };
+                // La teoria aperta segue l'area: se la scheda non c'entra, si passa a
+                // quella dello strumento aperto.
                 if w != Workspace::Schema
                     && self.panel == Panel::Theory
-                    && !sheets.contains(&self.sheet_id)
+                    && !area_sheets(w).contains(&self.sheet_id)
                 {
-                    self.panel = Panel::Properties;
+                    match self.context_sheet() {
+                        Some(id) => self.set_sheet(id),
+                        None => self.panel = Panel::Properties,
+                    }
                 }
             }
             Message::Rf(m) => return self.rf.update(m),
@@ -1541,7 +1552,23 @@ impl App {
             Message::Industry(m) => return self.industry.update(m),
             Message::Install(m) => return self.install.update(m),
             Message::Plc(m) => return self.plc.update(m),
-            Message::Dsp(m) => return self.dsp.update(m),
+            Message::Dsp(m) => {
+                let before = self.dsp.sheet();
+                let t = self.dsp.update(m);
+                if self.panel == Panel::Theory && self.dsp.sheet() != before {
+                    self.set_sheet(self.dsp.sheet());
+                }
+                return t;
+            }
+            Message::DspFromScope => {
+                let (time, traces) = self.scope_traces();
+                let tr: Vec<(String, Vec<f64>)> =
+                    traces.into_iter().map(|t| (t.label, t.values)).collect();
+                let r = dsp::from_scope(time, &tr);
+                self.dsp.import(r);
+                self.workspace = Workspace::Dsp;
+                self.overlay = None;
+            }
             Message::SelectTool(tool) => {
                 self.tool = tool;
                 self.wire_start = None;
@@ -1994,7 +2021,19 @@ impl App {
                 // Circa 30 fotogrammi al secondo; il tempo esatto non conta.
                 self.anim_time = (self.anim_time + 1.0 / 30.0) % 3600.0;
             }
-            Message::ShowPanel(p) => self.panel = p,
+            Message::ShowPanel(p) => {
+                self.panel = p;
+                // Aprendo la teoria fuori dallo schema si mostra quella dello strumento.
+                if p == Panel::Theory
+                    && self.workspace != Workspace::Schema
+                    && (self.workspace == Workspace::Dsp
+                        || !area_sheets(self.workspace).contains(&self.sheet_id))
+                {
+                    if let Some(id) = self.context_sheet() {
+                        self.set_sheet(id);
+                    }
+                }
+            }
             Message::ShowSheet(id) => {
                 self.set_sheet(id);
                 self.panel = Panel::Theory;
@@ -4052,6 +4091,13 @@ impl App {
                 Some(Message::RunTransient),
                 theme::primary
             ),
+            widgets::labeled_button(
+                icons::Glyph::Wave,
+                "Analizza in Segnali",
+                icons::Tone::Normal,
+                matches!(&self.transient, Some(Ok(_))).then_some(Message::DspFromScope),
+                theme::ghost
+            ),
             space::horizontal(),
             text(match &self.transient {
                 Some(Ok((_, t))) => format!("{} campioni", t.time.len()),
@@ -4105,6 +4151,20 @@ impl App {
         ]
         .spacing(6)
         .into()
+    }
+}
+
+/// Le schede di teoria di ogni area.
+fn area_sheets(w: Workspace) -> &'static [&'static str] {
+    match w {
+        Workspace::Schema => &[],
+        Workspace::Rf => &["smith", "lna", "spettro-rf", "antenne"],
+        Workspace::Power => &["fasori", "trifase", "trasformatore", "motori"],
+        Workspace::Plant => &["impianti"],
+        Workspace::Install => &["schemi", "impianti"],
+        Workspace::Plc => &["plc"],
+        Workspace::Industry => &["industria-fv", "impianti"],
+        Workspace::Dsp => dsp::SHEETS,
     }
 }
 

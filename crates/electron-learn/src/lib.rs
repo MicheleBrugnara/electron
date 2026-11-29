@@ -255,6 +255,11 @@ pub const SHEETS: &[Sheet] = &[
         body: include_str!("../schede/convoluzione.md"),
     },
     Sheet {
+        id: "segnali-reali",
+        title: "Segnali reali: dal file allo spettro",
+        body: include_str!("../schede/segnali-reali.md"),
+    },
+    Sheet {
         id: "pcb",
         title: "Dalla simulazione al PCB",
         body: include_str!("../schede/pcb.md"),

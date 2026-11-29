@@ -17,6 +17,7 @@
 //! - [`wavelet`]: DWT, scomposizione in livelli, pulizia dal rumore, CWT.
 //! - [`sampling`]: aliasing, ricostruzione, quantizzazione e dither.
 //! - [`conv`]: convoluzione lineare e circolare, correlazione.
+//! - [`io`]: file WAV e CSV.
 
 pub mod conv;
 pub mod cplx;
@@ -27,6 +28,7 @@ pub mod fft;
 pub mod filter;
 pub mod fir;
 pub mod iir;
+pub mod io;
 pub mod remez;
 pub mod roots;
 pub mod sampling;

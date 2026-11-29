@@ -324,6 +324,22 @@ impl FiltersState {
         }
     }
 
+    /// Il filtro progettato, per usarlo su altri segnali: la frequenza di campionamento per
+    /// cui è stato progettato, una descrizione corta e il filtro.
+    pub fn designed(&self) -> Option<(f64, String, Filter)> {
+        let (_, d) = self.design()?;
+        let fs = self.fs()?;
+        let edges = self.edges_text();
+        Some((
+            fs,
+            format!(
+                "{} {} {}, ordine {}",
+                self.kind, self.response, edges, d.order
+            ),
+            d.filter.clone(),
+        ))
+    }
+
     /// Il nome del filtro per il codice C.
     fn c_name(&self) -> String {
         match self.response {

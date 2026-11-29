@@ -8,6 +8,8 @@ pub(crate) mod chart;
 mod convview;
 mod fftview;
 mod filters;
+mod importview;
+pub use importview::from_scope;
 mod levels;
 mod samplingview;
 mod spectrogram;
@@ -35,10 +37,11 @@ pub enum DspTool {
     Wavelet,
     Sampling,
     Conv,
+    Import,
 }
 
 impl DspTool {
-    pub const ALL: [DspTool; 7] = [
+    pub const ALL: [DspTool; 8] = [
         DspTool::Filters,
         DspTool::ZPlane,
         DspTool::Fft,
@@ -46,6 +49,7 @@ impl DspTool {
         DspTool::Wavelet,
         DspTool::Sampling,
         DspTool::Conv,
+        DspTool::Import,
     ];
 }
 
@@ -59,6 +63,7 @@ pub enum Msg {
     Wavelet(waveletview::Msg),
     Sampling(samplingview::Msg),
     Conv(convview::Msg),
+    Import(importview::Msg),
     /// Un esempio dello strumento aperto (per l'ambiente di sviluppo).
     Example(usize),
 }
@@ -73,6 +78,7 @@ pub struct DspState {
     wavelet: waveletview::WaveletState,
     sampling: samplingview::SamplingState,
     conv: convview::ConvState,
+    import: importview::ImportState,
 }
 
 /// Le schede di teoria dell'area.
@@ -83,6 +89,7 @@ pub const SHEETS: &[&str] = &[
     "wavelet",
     "campionamento",
     "convoluzione",
+    "segnali-reali",
 ];
 
 impl DspState {
@@ -96,6 +103,18 @@ impl DspState {
             Msg::Wavelet(m) => self.wavelet.update(m),
             Msg::Sampling(m) => self.sampling.update(m),
             Msg::Conv(m) => self.conv.update(m),
+            Msg::Import(importview::Msg::SuggestFilter) => {
+                if let Some(k) = self.import.suggested_filter() {
+                    let _ = self.filters.update(filters::example(k));
+                }
+                let _ = self.import.update(importview::Msg::SuggestFilter);
+                self.import.refresh(self.filters.designed());
+            }
+            Msg::Import(m) => {
+                let t = self.import.update(m);
+                self.import.refresh(self.filters.designed());
+                return t;
+            }
             Msg::Example(n) => match self.tool {
                 DspTool::Filters => return self.filters.update(filters::example(n)),
                 DspTool::ZPlane => self.zplane.update(zdesign::example(n)),
@@ -104,9 +123,36 @@ impl DspState {
                 DspTool::Wavelet => self.wavelet.update(waveletview::example(n)),
                 DspTool::Sampling => self.sampling.update(samplingview::example(n)),
                 DspTool::Conv => self.conv.update(convview::example(n)),
+                DspTool::Import => {
+                    let _ = self.import.update(importview::example(n));
+                }
             },
         }
+        if self.tool == DspTool::Import {
+            self.import.refresh(self.filters.designed());
+        }
         Task::none()
+    }
+
+    /// Carica nello strumento "Il tuo segnale" un segnale arrivato da fuori (le tracce
+    /// dell'oscilloscopio) e lo apre.
+    pub fn import(&mut self, r: Result<(String, electron_dsp::io::Recording), String>) {
+        self.tool = DspTool::Import;
+        let _ = self.import.update(importview::Msg::Loaded(r));
+        self.import.refresh(self.filters.designed());
+    }
+
+    /// La scheda di teoria dello strumento aperto.
+    pub fn sheet(&self) -> &'static str {
+        match self.tool {
+            DspTool::Filters => "filtri-digitali",
+            DspTool::ZPlane => "trasformata-z",
+            DspTool::Fft | DspTool::Stft => "analisi-spettrale",
+            DspTool::Wavelet => "wavelet",
+            DspTool::Sampling => "campionamento",
+            DspTool::Conv => "convoluzione",
+            DspTool::Import => "segnali-reali",
+        }
     }
 
     /// Il titolo nella barra in alto.
@@ -119,6 +165,7 @@ impl DspState {
             DspTool::Wavelet => "Segnali · wavelet",
             DspTool::Sampling => "Segnali · campionamento e quantizzazione",
             DspTool::Conv => "Segnali · convoluzione e correlazione",
+            DspTool::Import => "Segnali · il tuo segnale",
         }
     }
 
@@ -152,6 +199,10 @@ impl DspState {
                 "Trascina n: la risposta all'impulso scorre sull'ingresso e l'uscita si \
                  costruisce un campione alla volta"
             }
+            DspTool::Import => {
+                "Apri un WAV o un CSV, o prendi le tracce dell'oscilloscopio · il filtro della \
+                 scheda Filtri si applica sopra"
+            }
         }
     }
 
@@ -176,6 +227,7 @@ impl DspState {
                 tab("FFT", DspTool::Fft),
                 tab("STFT", DspTool::Stft),
                 tab("Wavelet", DspTool::Wavelet),
+                tab("Il tuo segnale", DspTool::Import),
             ]),
         ]
         .spacing(4);
@@ -187,6 +239,7 @@ impl DspState {
             DspTool::Wavelet => self.wavelet.view_left(),
             DspTool::Sampling => self.sampling.view_left(),
             DspTool::Conv => self.conv.view_left(),
+            DspTool::Import => self.import.view_left(),
         };
         container(
             column![
@@ -220,6 +273,7 @@ impl DspState {
             DspTool::Wavelet => self.wavelet.view_center(),
             DspTool::Sampling => self.sampling.view_center(),
             DspTool::Conv => self.conv.view_center(),
+            DspTool::Import => self.import.view_center(),
         }
     }
 
@@ -232,14 +286,20 @@ impl DspState {
             DspTool::Wavelet => self.wavelet.view_results(),
             DspTool::Sampling => self.sampling.view_results(),
             DspTool::Conv => self.conv.view_results(),
+            DspTool::Import => self.import.view_results(),
         }
     }
 }
 
 /// Per le schermate: lo strumento `n` (0 filtri, 1 piano Z, 2 FFT, 3 spettrogramma, 4 wavelet,
-/// 5 campionamento, 6 convoluzione).
+/// 5 campionamento, 6 convoluzione, 7 il tuo segnale).
 pub fn tool(n: usize) -> Msg {
     Msg::Tool(DspTool::ALL[n % DspTool::ALL.len()])
+}
+
+/// Nel "tuo segnale", carica e applica il filtro consigliato per l'esempio.
+pub fn suggest_filter() -> Msg {
+    Msg::Import(importview::Msg::SuggestFilter)
 }
 
 /// Sceglie l'esempio `n` dello strumento aperto.
