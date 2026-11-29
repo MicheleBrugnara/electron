@@ -93,6 +93,10 @@ impl Component {
             ComponentKind::Regulator { .. } => {
                 &[Point::new(-3, 0), Point::new(0, 2), Point::new(3, 0)]
             }
+            // Estremi a sinistra e a destra, cursore in alto.
+            ComponentKind::Potentiometer { .. } => {
+                &[Point::new(-2, 0), Point::new(0, -2), Point::new(2, 0)]
+            }
             // Ingresso a sinistra, uscita a destra, massa in basso.
             ComponentKind::GateDriver { .. } => {
                 &[Point::new(-3, 0), Point::new(3, 0), Point::new(0, 2)]

@@ -49,13 +49,12 @@ impl canvas::Program<Message> for Scope<'_> {
         &self,
         _state: &(),
         renderer: &Renderer,
-        theme: &Theme,
+        _theme: &Theme,
         bounds: Rectangle,
         _cursor: Cursor,
     ) -> Vec<Geometry> {
-        let palette = theme.extended_palette();
         let mut frame = Frame::new(renderer, bounds.size());
-        let bg = Color::from_rgb(0.05, 0.07, 0.09);
+        let bg = crate::theme::SCREEN_BG;
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), bg);
 
         let margin_top = 26.0;
@@ -84,7 +83,7 @@ impl canvas::Program<Message> for Scope<'_> {
             );
         }
 
-        let text_color = palette.background.base.text;
+        let text_color = crate::theme::SCREEN_TEXT;
         if self.traces.is_empty() || self.time.len() < 2 {
             frame.fill_text(Text {
                 content: "Posiziona le sonde con lo strumento Sonda e avvia il transitorio".into(),
@@ -157,7 +156,7 @@ impl canvas::Program<Message> for Scope<'_> {
                 ..text_color
             },
             size: 13.0.into(),
-            font: iced::Font::MONOSPACE,
+            font: crate::theme::MONO,
             ..Text::default()
         });
         x = plot.x + plot.width;
@@ -169,7 +168,7 @@ impl canvas::Program<Message> for Scope<'_> {
                 position: Point::new(x, 6.0),
                 color: trace.color,
                 size: 13.0.into(),
-                font: iced::Font::MONOSPACE,
+                font: crate::theme::MONO,
                 ..Text::default()
             });
         }

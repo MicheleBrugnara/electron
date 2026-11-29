@@ -36,6 +36,13 @@ pub enum PartKind {
     /// Timer, per indice in [`catalog::timers`].
     Timer(usize),
     Ground,
+    Battery9V,
+    BatteryAA,
+    Switch,
+    Potentiometer,
+    Lamp,
+    Ammeter,
+    Voltmeter,
 }
 
 impl PartKind {
@@ -71,6 +78,48 @@ impl PartKind {
             PartKind::FlipFlop(i) => format!("{} (flip-flop D)", catalog::flip_flops()[i].code),
             PartKind::Timer(i) => catalog::timers()[i].code.to_string(),
             PartKind::Ground => "Massa".into(),
+            PartKind::Battery9V => "Batteria 9 V".into(),
+            PartKind::BatteryAA => "Pila stilo AA".into(),
+            PartKind::Switch => "Interruttore".into(),
+            PartKind::Potentiometer => "Potenziometro".into(),
+            PartKind::Lamp => "Lampadina".into(),
+            PartKind::Ammeter => "Amperometro".into(),
+            PartKind::Voltmeter => "Voltmetro".into(),
+        }
+    }
+
+    /// Una riga di descrizione per la tavolozza.
+    pub fn subtitle(self) -> String {
+        let catalog_part = |list: Vec<catalog::Part>, i: usize| list[i].description.to_string();
+        match self {
+            PartKind::Resistor => "1 kΩ · valori E12".into(),
+            PartKind::Capacitor => "1 µF · ceramico o elettrolitico".into(),
+            PartKind::Inductor => "10 mH".into(),
+            PartKind::VoltageDc => "Alimentatore o batteria, 5 V".into(),
+            PartKind::VoltageSine => "5 V di picco, 50 Hz".into(),
+            PartKind::VoltageSquare => "0–5 V, 1 kHz".into(),
+            PartKind::VoltageTriangle => "±5 V, 1 kHz".into(),
+            PartKind::CurrentDc => "1 mA costante".into(),
+            PartKind::Ground => "Riferimento a 0 V".into(),
+            PartKind::Battery9V => "Alcalina 6LR61, resistenza interna 1,5 Ω".into(),
+            PartKind::BatteryAA => "Alcalina 1,5 V, resistenza interna 0,15 Ω".into(),
+            PartKind::Switch => {
+                "Clic sul simbolo selezionato o Spazio per aprire e chiudere".into()
+            }
+            PartKind::Potentiometer => "10 kΩ con il cursore regolabile".into(),
+            PartKind::Lamp => "12 V 5 W: si illumina con la potenza".into(),
+            PartKind::Ammeter => "In serie: misura la corrente".into(),
+            PartKind::Voltmeter => "In parallelo: misura la tensione (10 MΩ)".into(),
+            PartKind::Diode(i) => catalog_part(catalog::diodes(), i),
+            PartKind::Bjt(i) => catalog_part(catalog::bjts(), i),
+            PartKind::Mosfet(i) => catalog_part(catalog::mosfets(), i),
+            PartKind::OpAmp(i) => catalog_part(catalog::opamps(), i),
+            PartKind::Regulator(i) => catalog_part(catalog::regulators(), i),
+            PartKind::Logic(i) => catalog_part(catalog::logic_outputs(), i),
+            PartKind::Driver(i) => catalog_part(catalog::gate_drivers(), i),
+            PartKind::Gate(i) => catalog_part(catalog::logic_gates(), i),
+            PartKind::FlipFlop(i) => catalog_part(catalog::flip_flops(), i),
+            PartKind::Timer(i) => catalog_part(catalog::timers(), i),
         }
     }
 
@@ -120,6 +169,25 @@ impl PartKind {
             PartKind::FlipFlop(i) => catalog::flip_flops()[i].kind.clone(),
             PartKind::Timer(i) => catalog::timers()[i].kind.clone(),
             PartKind::Ground => ComponentKind::Ground,
+            PartKind::Battery9V => ComponentKind::Battery {
+                voltage: 9.0,
+                internal_resistance: 1.5,
+            },
+            PartKind::BatteryAA => ComponentKind::Battery {
+                voltage: 1.5,
+                internal_resistance: 0.15,
+            },
+            PartKind::Switch => ComponentKind::Switch { closed: true },
+            PartKind::Potentiometer => ComponentKind::Potentiometer {
+                resistance: 10e3,
+                position: 0.5,
+            },
+            PartKind::Lamp => ComponentKind::Lamp {
+                voltage: 12.0,
+                power: 5.0,
+            },
+            PartKind::Ammeter => ComponentKind::Ammeter,
+            PartKind::Voltmeter => ComponentKind::Voltmeter,
         }
     }
 
@@ -128,11 +196,26 @@ impl PartKind {
         vec![
             (
                 "Passivi",
-                vec![PartKind::Resistor, PartKind::Capacitor, PartKind::Inductor],
+                vec![
+                    PartKind::Resistor,
+                    PartKind::Potentiometer,
+                    PartKind::Capacitor,
+                    PartKind::Inductor,
+                ],
+            ),
+            (
+                "Interruttori e carichi",
+                vec![PartKind::Switch, PartKind::Lamp],
+            ),
+            (
+                "Strumenti di misura",
+                vec![PartKind::Ammeter, PartKind::Voltmeter],
             ),
             (
                 "Generatori",
                 vec![
+                    PartKind::Battery9V,
+                    PartKind::BatteryAA,
                     PartKind::VoltageDc,
                     PartKind::VoltageSine,
                     PartKind::VoltageSquare,
@@ -235,6 +318,31 @@ pub fn fields(kind: &ComponentKind) -> Vec<Field> {
     let f = |label, unit, value| Field { label, unit, value };
     match kind {
         ComponentKind::Ground => vec![],
+        ComponentKind::Switch { .. } | ComponentKind::Ammeter | ComponentKind::Voltmeter => {
+            vec![]
+        }
+        ComponentKind::Potentiometer {
+            resistance,
+            position,
+        } => vec![
+            f("Resistenza totale", "Ω", *resistance),
+            f(
+                "Posizione del cursore (0 = A, 100 = B)",
+                "%",
+                position * 100.0,
+            ),
+        ],
+        ComponentKind::Lamp { voltage, power } => vec![
+            f("Tensione nominale", "V", *voltage),
+            f("Potenza nominale", "W", *power),
+        ],
+        ComponentKind::Battery {
+            voltage,
+            internal_resistance,
+        } => vec![
+            f("Tensione a vuoto", "V", *voltage),
+            f("Resistenza interna", "Ω", *internal_resistance),
+        ],
         ComponentKind::Diode { model } if model.is_zener() => vec![
             f("Tensione Zener", "V", model.breakdown_voltage),
             f("Corrente di prova Izt", "A", model.breakdown_current),
@@ -359,7 +467,28 @@ pub fn fields(kind: &ComponentKind) -> Vec<Field> {
 /// Imposta il parametro `index` di un componente.
 pub fn set_field(kind: &mut ComponentKind, index: usize, value: f64) {
     match kind {
-        ComponentKind::Ground => {}
+        ComponentKind::Ground
+        | ComponentKind::Switch { .. }
+        | ComponentKind::Ammeter
+        | ComponentKind::Voltmeter => {}
+        ComponentKind::Potentiometer {
+            resistance,
+            position,
+        } => match index {
+            0 => *resistance = value,
+            _ => *position = (value / 100.0).clamp(0.0, 1.0),
+        },
+        ComponentKind::Lamp { voltage, power } => match index {
+            0 => *voltage = value,
+            _ => *power = value,
+        },
+        ComponentKind::Battery {
+            voltage,
+            internal_resistance,
+        } => match index {
+            0 => *voltage = value,
+            _ => *internal_resistance = value,
+        },
         ComponentKind::Diode { model } => match index {
             0 => model.breakdown_voltage = value,
             _ => model.breakdown_current = value,
@@ -470,7 +599,16 @@ pub fn set_field(kind: &mut ComponentKind, index: usize, value: f64) {
 /// Testo breve del valore principale, mostrato sullo schema.
 pub fn short_value(kind: &ComponentKind) -> String {
     match kind {
-        ComponentKind::Ground => String::new(),
+        ComponentKind::Ground | ComponentKind::Ammeter | ComponentKind::Voltmeter => String::new(),
+        ComponentKind::Switch { closed } => if *closed { "chiuso" } else { "aperto" }.into(),
+        ComponentKind::Potentiometer {
+            resistance,
+            position,
+        } => format!("{} · {:.0}%", format_si(*resistance, "Ω"), position * 100.0),
+        ComponentKind::Lamp { voltage, power } => {
+            format!("{} {}", format_si(*voltage, "V"), format_si(*power, "W"))
+        }
+        ComponentKind::Battery { voltage, .. } => format_si(*voltage, "V"),
         ComponentKind::Resistor { resistance } => format_si(*resistance, "Ω"),
         ComponentKind::Capacitor { capacitance } => format_si(*capacitance, "F"),
         ComponentKind::Inductor { inductance } => format_si(*inductance, "H"),
@@ -533,6 +671,11 @@ pub fn short_value(kind: &ComponentKind) -> String {
 pub fn sheet_for(kind: &ComponentKind) -> &'static str {
     match kind {
         ComponentKind::Resistor { .. } => "resistore",
+        ComponentKind::Potentiometer { .. }
+        | ComponentKind::Lamp { .. }
+        | ComponentKind::Switch { .. }
+        | ComponentKind::Battery { .. } => "comandi",
+        ComponentKind::Ammeter | ComponentKind::Voltmeter => "multimetro",
         ComponentKind::Capacitor { .. } => "condensatore",
         ComponentKind::Inductor { .. } => "induttore",
         ComponentKind::Diode { model } if model.is_zener() => "zener",

@@ -49,6 +49,18 @@ impl Placement {
         })
     }
 
+    fn polygon_open(&self, pts: &[(f32, f32)]) -> Path {
+        Path::new(|b| {
+            for (i, &(x, y)) in pts.iter().enumerate() {
+                if i == 0 {
+                    b.move_to(self.point(x, y));
+                } else {
+                    b.line_to(self.point(x, y));
+                }
+            }
+        })
+    }
+
     /// Angolo della rotazione, per gli archi.
     fn angle(&self) -> f32 {
         match self.rotation {
@@ -77,6 +89,70 @@ pub fn draw(frame: &mut Frame, c: &Component, p: &Placement, color: Color, width
                 &p.polygon(&[(-1.2, -0.45), (1.2, -0.45), (1.2, 0.45), (-1.2, 0.45)]),
                 stroke(),
             );
+        }
+        ComponentKind::Potentiometer { .. } => {
+            frame.stroke(&p.line(-2.0, 0.0, -1.2, 0.0), stroke());
+            frame.stroke(&p.line(1.2, 0.0, 2.0, 0.0), stroke());
+            frame.stroke(
+                &p.polygon(&[(-1.2, -0.45), (1.2, -0.45), (1.2, 0.45), (-1.2, 0.45)]),
+                stroke(),
+            );
+            // Il cursore: una freccia che scende sul resistore.
+            frame.stroke(&p.line(0.0, -2.0, 0.0, -0.95), stroke());
+            frame.fill(
+                &p.polygon(&[(0.0, -0.5), (-0.28, -1.0), (0.28, -1.0)]),
+                color,
+            );
+        }
+        ComponentKind::Switch { closed } => {
+            frame.stroke(&p.line(-2.0, 0.0, -1.0, 0.0), stroke());
+            frame.stroke(&p.line(1.0, 0.0, 2.0, 0.0), stroke());
+            let r = 0.16 * p.unit;
+            frame.fill(&Path::circle(p.point(-1.0, 0.0), r), color);
+            frame.stroke(&Path::circle(p.point(1.0, 0.0), r), stroke());
+            if *closed {
+                frame.stroke(&p.line(-1.0, 0.0, 0.9, -0.12), stroke());
+            } else {
+                frame.stroke(&p.line(-1.0, 0.0, 0.85, -0.85), stroke());
+            }
+        }
+        ComponentKind::Lamp { .. } => {
+            frame.stroke(&p.line(-2.0, 0.0, -0.9, 0.0), stroke());
+            frame.stroke(&p.line(0.9, 0.0, 2.0, 0.0), stroke());
+            frame.stroke(&Path::circle(p.point(0.0, 0.0), 0.9 * p.unit), stroke());
+            let d = 0.9 * std::f32::consts::FRAC_1_SQRT_2;
+            frame.stroke(&p.line(-d, -d, d, d), stroke());
+            frame.stroke(&p.line(-d, d, d, -d), stroke());
+        }
+        ComponentKind::Battery { .. } => {
+            // Due celle: piastra lunga (+) e corta e spessa (−).
+            frame.stroke(&p.line(-2.0, 0.0, -0.55, 0.0), stroke());
+            frame.stroke(&p.line(0.55, 0.0, 2.0, 0.0), stroke());
+            for x in [-0.55, 0.15] {
+                frame.stroke(&p.line(x, -0.85, x, 0.85), stroke());
+                frame.stroke(
+                    &p.line(x + 0.4, -0.42, x + 0.4, 0.42),
+                    stroke().with_width(width * 2.0),
+                );
+            }
+            frame.stroke(&p.line(-0.15, 0.0, 0.15, 0.0), stroke());
+            // Il segno + accanto al polo positivo.
+            frame.stroke(&p.line(-1.25, -0.6, -0.85, -0.6), stroke());
+            frame.stroke(&p.line(-1.05, -0.8, -1.05, -0.4), stroke());
+        }
+        ComponentKind::Ammeter | ComponentKind::Voltmeter => {
+            frame.stroke(&p.line(-2.0, 0.0, -1.0, 0.0), stroke());
+            frame.stroke(&p.line(1.0, 0.0, 2.0, 0.0), stroke());
+            frame.stroke(&Path::circle(p.point(0.0, 0.0), p.unit), stroke());
+            let letter = if matches!(c.kind, ComponentKind::Ammeter) {
+                "A"
+            } else {
+                "V"
+            };
+            big_text(frame, p, 0.0, 0.0, letter, color);
+            // Il + sul terminale rosso.
+            frame.stroke(&p.line(-1.55, -0.55, -1.15, -0.55), stroke());
+            frame.stroke(&p.line(-1.35, -0.75, -1.35, -0.35), stroke());
         }
         ComponentKind::Capacitor { .. } => {
             frame.stroke(&p.line(-2.0, 0.0, -0.25, 0.0), stroke());
@@ -281,7 +357,7 @@ pub fn draw(frame: &mut Frame, c: &Component, p: &Placement, color: Color, width
             frame.stroke(&p.line(-1.75, 1.0, -1.25, 1.0), stroke());
             frame.stroke(&p.line(-1.5, 0.75, -1.5, 1.25), stroke());
         }
-        ComponentKind::Diode { model } => {
+        ComponentKind::Diode { .. } => {
             frame.stroke(&p.line(-2.0, 0.0, -0.6, 0.0), stroke());
             frame.stroke(&p.line(0.6, 0.0, 2.0, 0.0), stroke());
             frame.stroke(
@@ -289,10 +365,40 @@ pub fn draw(frame: &mut Frame, c: &Component, p: &Placement, color: Color, width
                 stroke(),
             );
             frame.stroke(&p.line(0.6, -0.65, 0.6, 0.65), stroke());
-            if model.is_zener() {
-                // Barra del catodo con le "ali" piegate.
-                frame.stroke(&p.line(0.6, -0.65, 0.3, -0.85), stroke());
-                frame.stroke(&p.line(0.6, 0.65, 0.9, 0.85), stroke());
+            match diode_style(&c.kind) {
+                DiodeStyle::Zener => {
+                    // Barra del catodo con le "ali" piegate.
+                    frame.stroke(&p.line(0.6, -0.65, 0.3, -0.85), stroke());
+                    frame.stroke(&p.line(0.6, 0.65, 0.9, 0.85), stroke());
+                }
+                DiodeStyle::Schottky => {
+                    // Barra del catodo a "S".
+                    frame.stroke(
+                        &p.polygon_open(&[(0.3, -0.45), (0.3, -0.65), (0.6, -0.65)]),
+                        stroke(),
+                    );
+                    frame.stroke(
+                        &p.polygon_open(&[(0.6, 0.65), (0.9, 0.65), (0.9, 0.45)]),
+                        stroke(),
+                    );
+                }
+                DiodeStyle::Led => {
+                    // Due frecce che escono: la luce emessa.
+                    for dx in [-0.35, 0.25] {
+                        let (x0, y0) = (dx, -0.95);
+                        let (x1, y1) = (dx + 0.55, -1.5);
+                        frame.stroke(&p.line(x0, y0, x1, y1), stroke());
+                        frame.fill(
+                            &p.polygon(&[
+                                (x1 + 0.08, y1 - 0.08),
+                                (x1 - 0.28, y1 + 0.02),
+                                (x1 - 0.02, y1 + 0.28),
+                            ]),
+                            color,
+                        );
+                    }
+                }
+                DiodeStyle::Normal => {}
             }
         }
         ComponentKind::Regulator { model } => {
@@ -444,13 +550,66 @@ pub fn draw(frame: &mut Frame, c: &Component, p: &Placement, color: Color, width
     }
 }
 
+/// Il tipo di simbolo di un diodo, ricavato dal componente di catalogo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiodeStyle {
+    Normal,
+    Zener,
+    Schottky,
+    Led,
+}
+
+pub fn diode_style(kind: &ComponentKind) -> DiodeStyle {
+    let ComponentKind::Diode { model } = kind else {
+        return DiodeStyle::Normal;
+    };
+    if model.is_zener() {
+        return DiodeStyle::Zener;
+    }
+    let part = electron_core::catalog::code_of(kind).and_then(|code| {
+        electron_core::catalog::diodes()
+            .into_iter()
+            .find(|p| p.code == code)
+    });
+    match part {
+        Some(p) if p.code.starts_with("LED") => DiodeStyle::Led,
+        Some(p) if p.description.contains("Schottky") => DiodeStyle::Schottky,
+        _ => DiodeStyle::Normal,
+    }
+}
+
+/// Il riquadro occupato dal simbolo (terminali compresi), in unità di griglia nel sistema
+/// locale: (x minimo, x massimo, y minimo, y massimo).
+pub fn extent(kind: &ComponentKind) -> (f32, f32, f32, f32) {
+    match kind {
+        ComponentKind::Ground => (-1.0, 1.0, 0.0, 1.6),
+        ComponentKind::Bjt { .. } | ComponentKind::Mosfet { .. } => (-2.0, 1.7, -2.0, 2.0),
+        ComponentKind::OpAmp { .. } => (-3.0, 3.0, -2.0, 2.0),
+        ComponentKind::Regulator { .. } => (-3.0, 3.0, -1.3, 2.0),
+        ComponentKind::GateDriver { .. } => (-3.0, 3.0, -1.5, 2.0),
+        ComponentKind::LogicGate { .. } => (-3.0, 3.0, -1.6, 1.6),
+        ComponentKind::FlipFlop { .. } => (-3.0, 3.0, -2.0, 2.0),
+        ComponentKind::Timer { .. } => (-4.0, 4.0, -4.0, 4.0),
+        ComponentKind::VoltageSource { .. } | ComponentKind::CurrentSource { .. } => {
+            (-2.0, 2.0, -1.0, 1.0)
+        }
+        ComponentKind::Diode { .. } => (-2.0, 2.0, -1.5, 0.9),
+        ComponentKind::Potentiometer { .. } => (-2.0, 2.0, -2.0, 0.9),
+        ComponentKind::Lamp { .. } | ComponentKind::Ammeter | ComponentKind::Voltmeter => {
+            (-2.0, 2.0, -1.0, 1.0)
+        }
+        _ => (-2.0, 2.0, -0.9, 0.9),
+    }
+}
+
 /// Scritta grande al centro di un simbolo, come la funzione di una porta logica.
 fn big_text(frame: &mut Frame, p: &Placement, x: f32, y: f32, text: &str, color: Color) {
     frame.fill_text(Text {
         content: text.to_string(),
         position: p.point(x, y),
         color,
-        size: (0.85 * p.unit).clamp(9.0, 22.0).into(),
+        size: (0.85 * p.unit).clamp(6.0, 22.0).into(),
+        font: crate::theme::SANS_MEDIUM,
         align_x: iced::widget::text::Alignment::Center,
         align_y: iced::alignment::Vertical::Center,
         ..Text::default()
@@ -463,7 +622,8 @@ fn pin_text(frame: &mut Frame, p: &Placement, x: f32, y: f32, text: &str, color:
         content: text.to_string(),
         position: p.point(x, y),
         color,
-        size: (0.42 * p.unit).clamp(7.0, 12.0).into(),
+        size: (0.42 * p.unit).clamp(5.0, 12.0).into(),
+        font: crate::theme::SANS,
         align_x: iced::widget::text::Alignment::Center,
         align_y: iced::alignment::Vertical::Center,
         ..Text::default()
@@ -471,7 +631,14 @@ fn pin_text(frame: &mut Frame, p: &Placement, x: f32, y: f32, text: &str, color:
 }
 
 /// Scrive un'etichetta (nome e valore) accanto al componente.
-pub fn label(frame: &mut Frame, c: &Component, p: &Placement, lines: &[String], color: Color) {
+pub fn label(
+    frame: &mut Frame,
+    c: &Component,
+    p: &Placement,
+    lines: &[String],
+    color: Color,
+    secondary: Color,
+) {
     if matches!(c.kind, ComponentKind::Ground) {
         return;
     }
@@ -504,8 +671,13 @@ pub fn label(frame: &mut Frame, c: &Component, p: &Placement, lines: &[String], 
                     p.center.x + extent * p.unit,
                     p.center.y - extent * p.unit + i as f32 * size * 1.25,
                 ),
-                color,
+                color: if i == 0 { color } else { secondary },
                 size: size.into(),
+                font: if i == 0 {
+                    crate::theme::SANS_SEMIBOLD
+                } else {
+                    crate::theme::SANS
+                },
                 align_x: iced::widget::text::Alignment::Left,
                 align_y: iced::alignment::Vertical::Center,
                 ..Text::default()
@@ -515,8 +687,22 @@ pub fn label(frame: &mut Frame, c: &Component, p: &Placement, lines: &[String], 
     }
     // Sopra il simbolo se orizzontale, a destra se verticale.
     let vertical = matches!(c.rotation, Rotation::R90 | Rotation::R270);
+    // Il cursore del potenziometro esce da un lato: l'etichetta va dall'altro.
+    let wiper_side = match (&c.kind, c.rotation) {
+        (ComponentKind::Potentiometer { .. }, Rotation::R90) => -1.0,
+        (ComponentKind::Potentiometer { .. }, Rotation::R270) => 1.0,
+        _ => 0.0,
+    };
     for (i, line) in lines.iter().enumerate() {
-        let (pos, align) = if vertical {
+        let (pos, align) = if vertical && wiper_side < 0.0 {
+            (
+                Point::new(
+                    p.center.x - 1.3 * p.unit,
+                    p.center.y + (i as f32 - (lines.len() as f32 - 1.0) / 2.0) * size * 1.25,
+                ),
+                iced::widget::text::Alignment::Right,
+            )
+        } else if vertical {
             (
                 Point::new(
                     p.center.x + 1.3 * p.unit,
@@ -536,7 +722,12 @@ pub fn label(frame: &mut Frame, c: &Component, p: &Placement, lines: &[String], 
         frame.fill_text(Text {
             content: line.clone(),
             position: pos,
-            color,
+            color: if i == 0 { color } else { secondary },
+            font: if i == 0 {
+                crate::theme::SANS_SEMIBOLD
+            } else {
+                crate::theme::SANS
+            },
             size: size.into(),
             align_x: align,
             align_y: iced::alignment::Vertical::Center,

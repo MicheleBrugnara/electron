@@ -97,6 +97,20 @@ pub const EXAMPLES: &[Example] = &[
         t_step: "1n",
         probes: &[(10, 4), (20, 4)],
     },
+    Example {
+        title: "Batteria, interruttore e lampadina",
+        build: lamp_circuit,
+        t_stop: "10m",
+        t_step: "10u",
+        probes: &[(4, 4), (20, 4)],
+    },
+    Example {
+        title: "Potenziometro come partitore",
+        build: pot_divider,
+        t_stop: "10m",
+        t_step: "10u",
+        probes: &[(4, 4), (18, 8)],
+    },
 ];
 
 /// Un componente del catalogo, per sigla.
@@ -485,6 +499,67 @@ fn source(s: &mut Schematic, waveform: Waveform) {
     );
     s.add(ComponentKind::Ground, Point::new(4, 12), Rotation::R0);
     s.add_wire(Point::new(4, 8), Point::new(4, 12));
+}
+
+fn lamp_circuit() -> Schematic {
+    let mut s = Schematic::new();
+    s.add(
+        ComponentKind::Battery {
+            voltage: 9.0,
+            internal_resistance: 1.5,
+        },
+        Point::new(4, 8),
+        Rotation::R90,
+    );
+    s.add(ComponentKind::Ground, Point::new(4, 12), Rotation::R0);
+    s.add_wire(Point::new(4, 10), Point::new(4, 12));
+    s.add_wire(Point::new(4, 6), Point::new(4, 4));
+    s.add_wire(Point::new(4, 4), Point::new(6, 4));
+    s.add(
+        ComponentKind::Switch { closed: true },
+        Point::new(8, 4),
+        Rotation::R0,
+    );
+    s.add_wire(Point::new(10, 4), Point::new(14, 4));
+    s.add(ComponentKind::Ammeter, Point::new(16, 4), Rotation::R0);
+    s.add_wire(Point::new(18, 4), Point::new(20, 4));
+    s.add(
+        ComponentKind::Lamp {
+            voltage: 12.0,
+            power: 5.0,
+        },
+        Point::new(20, 8),
+        Rotation::R90,
+    );
+    s.add_wire(Point::new(20, 4), Point::new(20, 6));
+    s.add_wire(Point::new(20, 10), Point::new(20, 12));
+    s.add(ComponentKind::Voltmeter, Point::new(25, 8), Rotation::R90);
+    s.add_wire(Point::new(20, 4), Point::new(25, 4));
+    s.add_wire(Point::new(25, 4), Point::new(25, 6));
+    s.add_wire(Point::new(25, 10), Point::new(25, 12));
+    s.add_wire(Point::new(4, 12), Point::new(25, 12));
+    s
+}
+
+fn pot_divider() -> Schematic {
+    let mut s = Schematic::new();
+    source(&mut s, Waveform::Dc(10.0));
+    s.add(
+        ComponentKind::Potentiometer {
+            resistance: 10e3,
+            position: 0.3,
+        },
+        Point::new(12, 8),
+        Rotation::R90,
+    );
+    s.add_wire(Point::new(4, 4), Point::new(12, 4));
+    s.add_wire(Point::new(12, 4), Point::new(12, 6));
+    s.add_wire(Point::new(12, 10), Point::new(12, 12));
+    s.add_wire(Point::new(4, 12), Point::new(12, 12));
+    s.add_wire(Point::new(14, 8), Point::new(18, 8));
+    s.add(ComponentKind::Voltmeter, Point::new(18, 10), Rotation::R90);
+    s.add_wire(Point::new(18, 12), Point::new(12, 12));
+    s
 }
 
 fn divider() -> Schematic {

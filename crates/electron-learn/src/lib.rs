@@ -20,6 +20,16 @@ pub const SHEETS: &[Sheet] = &[
         body: include_str!("../schede/resistore.md"),
     },
     Sheet {
+        id: "comandi",
+        title: "Interruttori, potenziometri, lampadine e batterie",
+        body: include_str!("../schede/comandi.md"),
+    },
+    Sheet {
+        id: "multimetro",
+        title: "Amperometro e voltmetro",
+        body: include_str!("../schede/multimetro.md"),
+    },
+    Sheet {
         id: "condensatore",
         title: "Condensatore",
         body: include_str!("../schede/condensatore.md"),

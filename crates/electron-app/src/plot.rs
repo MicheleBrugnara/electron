@@ -94,18 +94,13 @@ impl canvas::Program<Message> for Chart {
         &self,
         state: &ChartState,
         renderer: &Renderer,
-        theme: &Theme,
+        _theme: &Theme,
         bounds: Rectangle,
         _cursor: Cursor,
     ) -> Vec<Geometry> {
-        let palette = theme.extended_palette();
-        let text_color = palette.background.base.text;
+        let text_color = crate::theme::SCREEN_TEXT;
         let mut frame = Frame::new(renderer, bounds.size());
-        frame.fill_rectangle(
-            Point::ORIGIN,
-            bounds.size(),
-            Color::from_rgb(0.05, 0.07, 0.09),
-        );
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), crate::theme::SCREEN_BG);
         let label = |frame: &mut Frame,
                      s: String,
                      p: Point,
@@ -116,7 +111,7 @@ impl canvas::Program<Message> for Chart {
                 position: p,
                 color: c,
                 size: 11.0.into(),
-                font: iced::Font::MONOSPACE,
+                font: crate::theme::MONO,
                 align_x: align,
                 align_y: iced::alignment::Vertical::Center,
                 ..Text::default()
@@ -146,7 +141,7 @@ impl canvas::Program<Message> for Chart {
             position: Point::new(10.0, 6.0),
             color: header_color,
             size: 13.0.into(),
-            font: iced::Font::MONOSPACE,
+            font: crate::theme::MONO,
             ..Text::default()
         });
         if self.x.len() < 2 || self.series.is_empty() {
@@ -329,7 +324,7 @@ impl canvas::Program<Message> for Chart {
                 position: Point::new(lx, 6.0),
                 color: s.color,
                 size: 12.0.into(),
-                font: iced::Font::MONOSPACE,
+                font: crate::theme::MONO,
                 ..Text::default()
             });
         }
@@ -376,18 +371,15 @@ impl canvas::Program<Message> for Chart {
                         Size::new(w, hgt),
                         5.0.into(),
                     ),
-                    Color {
-                        a: 0.92,
-                        ..palette.background.strong.color
-                    },
+                    Color::from_rgba(0.12, 0.15, 0.20, 0.94),
                 );
                 for (k, l) in lines.iter().enumerate() {
                     frame.fill_text(Text {
                         content: l.clone(),
                         position: Point::new(bx + 7.0, plot.y + 10.0 + k as f32 * 16.0),
-                        color: palette.background.strong.text,
+                        color: crate::theme::SCREEN_TEXT,
                         size: 12.0.into(),
-                        font: iced::Font::MONOSPACE,
+                        font: crate::theme::MONO,
                         ..Text::default()
                     });
                 }

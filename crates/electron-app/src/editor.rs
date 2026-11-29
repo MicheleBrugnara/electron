@@ -13,12 +13,6 @@ use crate::{App, Message, Tool};
 /// Pixel per unità di griglia con zoom 1.
 pub const UNIT: f32 = 20.0;
 
-/// Colori dei canali dell'oscilloscopio, usati anche per le sonde sullo schema.
-pub const CHANNEL_COLORS: [Color; 2] = [
-    Color::from_rgb(0.98, 0.82, 0.25),
-    Color::from_rgb(0.35, 0.80, 0.98),
-];
-
 /// Stato interno della vista: spostamento, zoom e posizione del mouse.
 pub struct ViewState {
     offset: Vector,
@@ -93,6 +87,7 @@ pub fn component_at(components: &[Component], x: f32, y: f32) -> Option<&Compone
                 ComponentKind::LogicGate { .. } => (-2.6, 2.6, -1.8, 1.8),
                 ComponentKind::FlipFlop { .. } => (-2.6, 2.6, -2.2, 2.2),
                 ComponentKind::Timer { .. } => (-3.4, 3.4, -3.4, 3.4),
+                ComponentKind::Potentiometer { .. } => (-1.6, 1.6, -2.0, 1.1),
                 _ => (-1.6, 1.6, -1.1, 1.1),
             };
             (x0..=x1).contains(&lx) && (y0..=y1).contains(&ly)
@@ -225,33 +220,65 @@ impl canvas::Program<Message> for Editor<'_> {
         _cursor: Cursor,
     ) -> Vec<Geometry> {
         let app = self.app;
-        let palette = theme.extended_palette();
-        let ink = palette.background.base.text;
-        let muted = Color { a: 0.35, ..ink };
-        let accent = palette.primary.strong.color;
+        let t = crate::theme::tokens(theme);
+        let ink = t.ink;
+        let muted = Color { a: 0.45, ..ink };
+        let accent = t.accent;
         let unit = state.unit();
+        let stroke_w = 1.8 * state.zoom.clamp(0.75, 1.6);
         let mut frame = Frame::new(renderer, bounds.size());
 
-        frame.fill_rectangle(
-            Point::ORIGIN,
-            bounds.size(),
-            palette.background.weakest.color,
-        );
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), t.canvas);
 
-        // Griglia a punti.
-        if unit >= 8.0 {
-            let dot = Size::new(1.5, 1.5);
+        // Griglia a punti, più marcati ogni 5 passi.
+        if unit >= 7.0 {
             let gx0 = (-state.offset.x / unit).floor() as i32;
             let gy0 = (-state.offset.y / unit).floor() as i32;
             let gx1 = gx0 + (bounds.width / unit) as i32 + 2;
             let gy1 = gy0 + (bounds.height / unit) as i32 + 2;
-            let grid = Color { a: 0.18, ..ink };
             for gx in gx0..gx1 {
                 for gy in gy0..gy1 {
                     let p = state.to_screen(GridPoint::new(gx, gy));
-                    frame.fill_rectangle(Point::new(p.x - 0.75, p.y - 0.75), dot, grid);
+                    let major = gx.rem_euclid(5) == 0 && gy.rem_euclid(5) == 0;
+                    let (size, color) = if major {
+                        (2.0, t.grid_major)
+                    } else {
+                        (1.4, t.grid)
+                    };
+                    frame.fill_rectangle(
+                        Point::new(p.x - size / 2.0, p.y - size / 2.0),
+                        Size::new(size, size),
+                        color,
+                    );
                 }
             }
+        }
+
+        // Schema vuoto: due righe per cominciare.
+        if app.schematic.components.is_empty() && app.schematic.wires.is_empty() {
+            let c = Point::new(bounds.width / 2.0, bounds.height / 2.0);
+            frame.fill_text(Text {
+                content: "Il foglio è vuoto".into(),
+                position: Point::new(c.x, c.y - 14.0),
+                color: t.text_2,
+                size: 17.0.into(),
+                font: crate::theme::SANS_SEMIBOLD,
+                align_x: iced::widget::text::Alignment::Center,
+                align_y: iced::alignment::Vertical::Center,
+                ..Text::default()
+            });
+            frame.fill_text(Text {
+                content: "Scegli un componente a sinistra e fai clic qui per posizionarlo, \
+                          oppure apri un esempio o un modello."
+                    .into(),
+                position: Point::new(c.x, c.y + 12.0),
+                color: t.text_3,
+                size: 13.0.into(),
+                font: crate::theme::SANS,
+                align_x: iced::widget::text::Alignment::Center,
+                align_y: iced::alignment::Vertical::Center,
+                ..Text::default()
+            });
         }
 
         let dc = app.dc_ok();
@@ -262,42 +289,48 @@ impl canvas::Program<Message> for Editor<'_> {
             if vmax <= 0.0 {
                 return ink;
             }
-            let t = (v.abs() / vmax).clamp(0.0, 1.0) as f32;
-            let (r, g, b) = if v >= 0.0 {
-                (0.30, 0.85, 0.45)
-            } else {
-                (0.95, 0.35, 0.35)
-            };
-            let base = Color { a: 1.0, ..muted };
+            let k = (v.abs() / vmax).clamp(0.0, 1.0) as f32;
+            let target = if v >= 0.0 { t.volt_pos } else { t.volt_neg };
             Color::from_rgb(
-                base.r + (r - base.r) * t,
-                base.g + (g - base.g) * t,
-                base.b + (b - base.b) * t,
+                ink.r + (target.r - ink.r) * k,
+                ink.g + (target.g - ink.g) * k,
+                ink.b + (target.b - ink.b) * k,
             )
         };
 
         // Fili, colorati in base alla tensione del nodo.
         for (i, w) in app.schematic.wires.iter().enumerate() {
-            let color = if app.selected_wire == Some(i) || app.multi_wires.contains(&i) {
+            let selected = app.selected_wire == Some(i) || app.multi_wires.contains(&i);
+            let color = if selected {
                 accent
             } else if let Some(v) = app.node_voltage_at(w.a) {
                 voltage_color(v)
             } else {
                 ink
             };
+            let line = Path::line(state.to_screen(w.a), state.to_screen(w.b));
+            if selected {
+                frame.stroke(
+                    &line,
+                    Stroke::default()
+                        .with_color(Color { a: 0.25, ..accent })
+                        .with_width(stroke_w + 6.0)
+                        .with_line_cap(canvas::LineCap::Round),
+                );
+            }
             frame.stroke(
-                &Path::line(state.to_screen(w.a), state.to_screen(w.b)),
+                &line,
                 Stroke::default()
                     .with_color(color)
-                    .with_width(2.0 * state.zoom.max(0.75)),
+                    .with_width(stroke_w)
+                    .with_line_cap(canvas::LineCap::Round),
             );
         }
 
         // Correnti: puntini che scorrono nel verso della corrente convenzionale, più veloci
         // dove la corrente è più forte (in scala logaritmica, da 1 µA in su).
         if app.show_currents {
-            let dot = Color::from_rgb(1.0, 0.85, 0.35);
-            let r = 2.4 * state.zoom.max(0.6);
+            let r = 2.3 * state.zoom.max(0.6);
             for f in &app.flows {
                 let i = f.current.abs();
                 if i < 1e-9 {
@@ -321,40 +354,127 @@ impl canvas::Program<Message> for Editor<'_> {
                         state.offset.x + (from.x as f32 + dx * d / len) * unit,
                         state.offset.y + (from.y as f32 + dy * d / len) * unit,
                     );
-                    frame.fill(&Path::circle(p, r), dot);
+                    frame.fill(&Path::circle(p, r), t.current);
                     d += 1.0;
                 }
             }
         }
 
         // Giunzioni: punti in cui si incontrano tre o più collegamenti.
-        for (p, n) in app.connection_counts() {
-            if n >= 3 {
+        let counts = app.connection_counts();
+        for (p, n) in &counts {
+            if *n >= 3 {
                 frame.fill(
-                    &Path::circle(state.to_screen(p), 3.5 * state.zoom.max(0.6)),
+                    &Path::circle(state.to_screen(*p), 3.4 * state.zoom.clamp(0.6, 1.5)),
                     ink,
                 );
             }
         }
 
+        // Il componente sotto il mouse, per evidenziarlo.
+        let hovered = state.hover.and_then(|h| {
+            let (x, y) = state.to_grid_exact(h);
+            component_at(&app.schematic.components, x, y).map(|c| c.id)
+        });
+
         // Componenti.
         for c in &app.schematic.components {
             let selected = app.selected == Some(c.id) || app.multi.contains(&c.id);
+            let hover = hovered == Some(c.id) && app.tool == Tool::Select;
             let place = Placement {
                 center: state.to_screen(c.position),
                 unit,
                 rotation: c.rotation,
             };
-            let color = if selected { accent } else { ink };
-            symbols::draw(&mut frame, c, &place, color, 2.0 * state.zoom.max(0.75));
-            for pin in c.pins() {
-                frame.fill(
-                    &Path::circle(state.to_screen(pin), 2.2 * state.zoom.max(0.6)),
-                    muted,
+            if selected || hover {
+                // Alone dietro il simbolo: pieno se selezionato, solo bordo al passaggio.
+                let (x0, x1, y0, y1) = symbols::extent(&c.kind);
+                let pad = 0.35;
+                let a = place.point(x0 - pad, y0 - pad);
+                let b = place.point(x1 + pad, y1 + pad);
+                let rect = Path::rounded_rectangle(
+                    Point::new(a.x.min(b.x), a.y.min(b.y)),
+                    Size::new((a.x - b.x).abs(), (a.y - b.y).abs()),
+                    (0.35 * unit).into(),
                 );
+                if selected {
+                    frame.fill(&rect, Color { a: 0.10, ..accent });
+                    frame.stroke(
+                        &rect,
+                        Stroke::default()
+                            .with_color(Color { a: 0.55, ..accent })
+                            .with_width(1.0),
+                    );
+                } else {
+                    frame.fill(&rect, Color { a: 0.05, ..ink });
+                    frame.stroke(
+                        &rect,
+                        Stroke::default()
+                            .with_color(Color { a: 0.22, ..ink })
+                            .with_width(1.0),
+                    );
+                }
             }
-            let lines = vec![c.name.clone(), crate::parts::short_value(&c.kind)];
-            symbols::label(&mut frame, c, &place, &lines, Color { a: 0.85, ..ink });
+            // LED acceso: un alone rosso proporzionale alla corrente (pieno da 10 mA).
+            if symbols::diode_style(&c.kind) == symbols::DiodeStyle::Led {
+                if let Some(i) = app.component_current(c.id).filter(|i| *i > 1e-4) {
+                    let k = ((i / 10e-3) as f32).clamp(0.15, 1.0);
+                    let center = place.point(0.0, 0.0);
+                    for (r, a) in [(2.2, 0.10), (1.5, 0.16), (0.9, 0.24)] {
+                        frame.fill(
+                            &Path::circle(center, r * unit),
+                            Color::from_rgba(1.0, 0.25, 0.2, a * k),
+                        );
+                    }
+                }
+            }
+            // Lampadina: un alone giallo che cresce con la potenza dissipata.
+            if let ComponentKind::Lamp { power, .. } = c.kind {
+                let p = app
+                    .component_current(c.id)
+                    .zip(app.component_voltage(c.id))
+                    .map_or(0.0, |(i, v)| i * v);
+                let k = ((p / power).sqrt() as f32).clamp(0.0, 1.2);
+                if k > 0.05 {
+                    let center = place.point(0.0, 0.0);
+                    for (r, a) in [(2.6, 0.08), (1.8, 0.14), (1.1, 0.22)] {
+                        frame.fill(
+                            &Path::circle(center, r * unit * (0.6 + 0.4 * k)),
+                            Color::from_rgba(1.0, 0.82, 0.3, a * k.min(1.0)),
+                        );
+                    }
+                }
+            }
+            let color = if selected { accent } else { ink };
+            symbols::draw(&mut frame, c, &place, color, stroke_w);
+            // Terminali non collegati: un cerchietto vuoto, per vedere cosa manca.
+            for pin in c.pins() {
+                if counts.get(&pin).copied().unwrap_or(0) <= 1 {
+                    frame.stroke(
+                        &Path::circle(state.to_screen(pin), 2.6 * state.zoom.clamp(0.6, 1.5)),
+                        Stroke::default().with_color(muted).with_width(1.2),
+                    );
+                }
+            }
+            // Gli strumenti mostrano la misura al posto del valore.
+            let value = match c.kind {
+                ComponentKind::Ammeter => app
+                    .component_current(c.id)
+                    .map_or("—".into(), |i| format_si(i, "A")),
+                ComponentKind::Voltmeter => app
+                    .component_voltage(c.id)
+                    .map_or("—".into(), |v| format_si(v, "V")),
+                _ => crate::parts::short_value(&c.kind),
+            };
+            let lines = vec![c.name.clone(), value];
+            symbols::label(
+                &mut frame,
+                c,
+                &place,
+                &lines,
+                if selected { accent } else { t.text },
+                t.text_2,
+            );
         }
 
         // Riquadro di selezione.
@@ -377,16 +497,35 @@ impl canvas::Program<Message> for Editor<'_> {
             );
         }
 
-        // Sonde dell'oscilloscopio.
+        // Sonde dell'oscilloscopio: un cartellino con il nome del canale.
         for (ch, p) in app.probes.iter().enumerate() {
             let s = state.to_screen(*p);
-            let color = CHANNEL_COLORS[ch];
-            frame.fill(&Path::circle(s, 6.0), color);
+            let color = crate::theme::CHANNELS[ch];
+            frame.fill(&Path::circle(s, 5.0), color);
+            frame.stroke(
+                &Path::circle(s, 5.0),
+                Stroke::default().with_color(t.canvas).with_width(1.5),
+            );
+            let tag = Point::new(s.x + 8.0, s.y - 22.0);
+            frame.stroke(
+                &Path::line(
+                    Point::new(s.x + 3.0, s.y - 3.0),
+                    Point::new(tag.x, tag.y + 16.0),
+                ),
+                Stroke::default().with_color(color).with_width(1.2),
+            );
+            frame.fill(
+                &Path::rounded_rectangle(tag, Size::new(34.0, 16.0), 4.0.into()),
+                color,
+            );
             frame.fill_text(Text {
                 content: format!("CH{}", ch + 1),
-                position: Point::new(s.x + 9.0, s.y - 12.0),
-                color,
-                size: 13.0.into(),
+                position: Point::new(tag.x + 17.0, tag.y + 8.0),
+                color: crate::theme::SCREEN_BG,
+                size: 11.0.into(),
+                font: crate::theme::SANS_SEMIBOLD,
+                align_x: iced::widget::text::Alignment::Center,
+                align_y: iced::alignment::Vertical::Center,
                 ..Text::default()
             });
         }
@@ -407,17 +546,34 @@ impl canvas::Program<Message> for Editor<'_> {
                         unit,
                         rotation: app.place_rotation,
                     };
-                    symbols::draw(&mut frame, &ghost, &place, Color { a: 0.45, ..accent }, 2.0);
+                    symbols::draw(
+                        &mut frame,
+                        &ghost,
+                        &place,
+                        Color { a: 0.55, ..accent },
+                        stroke_w,
+                    );
                 }
                 Tool::Wire => {
-                    frame.fill(&Path::circle(state.to_screen(g), 4.0), accent);
+                    let snap = state.to_screen(g);
+                    frame.stroke(
+                        &Path::circle(snap, 5.0),
+                        Stroke::default().with_color(accent).with_width(1.5),
+                    );
+                    frame.fill(&Path::circle(snap, 2.0), accent);
                     if let Some(start) = app.wire_start {
                         for (a, b) in orthogonal(start, g) {
                             frame.stroke(
                                 &Path::line(state.to_screen(a), state.to_screen(b)),
-                                Stroke::default()
-                                    .with_color(Color { a: 0.6, ..accent })
-                                    .with_width(2.0),
+                                Stroke {
+                                    line_dash: canvas::LineDash {
+                                        segments: &[6.0, 4.0],
+                                        offset: 0,
+                                    },
+                                    ..Stroke::default()
+                                        .with_color(Color { a: 0.8, ..accent })
+                                        .with_width(stroke_w)
+                                },
                             );
                         }
                     }
@@ -425,7 +581,7 @@ impl canvas::Program<Message> for Editor<'_> {
                 Tool::Probe => {
                     frame.stroke(
                         &Path::circle(state.to_screen(g), 7.0),
-                        Stroke::default().with_color(accent).with_width(2.0),
+                        Stroke::default().with_color(accent).with_width(1.5),
                     );
                 }
                 Tool::Select => {}
@@ -440,7 +596,7 @@ impl canvas::Program<Message> for Editor<'_> {
                         .map(|v| format!("V = {}", format_si(v, "V")))
                 });
             if let Some(text) = reading {
-                draw_tooltip(&mut frame, h, &text, palette);
+                draw_tooltip(&mut frame, h, &text, t, bounds.size());
             }
         }
 
@@ -466,30 +622,46 @@ impl canvas::Program<Message> for Editor<'_> {
     }
 }
 
-fn draw_tooltip(
-    frame: &mut Frame,
-    at: Point,
-    text: &str,
-    palette: &iced::theme::palette::Extended,
-) {
+fn draw_tooltip(frame: &mut Frame, at: Point, text: &str, t: &crate::theme::Tokens, area: Size) {
     let lines: Vec<&str> = text.lines().collect();
-    let width = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32 * 7.4 + 16.0;
-    let height = lines.len() as f32 * 18.0 + 10.0;
-    let origin = Point::new(at.x + 16.0, at.y + 16.0);
+    let width = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32 * 7.3 + 22.0;
+    let height = lines.len() as f32 * 18.0 + 14.0;
+    // Si apre verso l'interno se il mouse è vicino al bordo.
+    let mut origin = Point::new(at.x + 16.0, at.y + 16.0);
+    if origin.x + width > area.width - 4.0 {
+        origin.x = at.x - 16.0 - width;
+    }
+    if origin.y + height > area.height - 4.0 {
+        origin.y = at.y - 16.0 - height;
+    }
+    let rect = Path::rounded_rectangle(origin, Size::new(width, height), 6.0.into());
     frame.fill(
-        &Path::rounded_rectangle(origin, Size::new(width, height), 6.0.into()),
-        Color {
-            a: 0.95,
-            ..palette.background.strong.color
-        },
+        &Path::rounded_rectangle(
+            Point::new(origin.x, origin.y + 3.0),
+            Size::new(width, height),
+            6.0.into(),
+        ),
+        t.shadow,
+    );
+    frame.fill(&rect, t.surface);
+    frame.stroke(
+        &rect,
+        Stroke::default()
+            .with_color(t.border_strong)
+            .with_width(1.0),
     );
     for (i, line) in lines.iter().enumerate() {
+        let first = i == 0 && lines.len() > 1;
         frame.fill_text(Text {
             content: line.to_string(),
-            position: Point::new(origin.x + 8.0, origin.y + 6.0 + i as f32 * 18.0),
-            color: palette.background.strong.text,
-            size: 13.0.into(),
-            font: iced::Font::MONOSPACE,
+            position: Point::new(origin.x + 11.0, origin.y + 7.0 + i as f32 * 18.0),
+            color: if first { t.text } else { t.text_2 },
+            size: 12.5.into(),
+            font: if first {
+                crate::theme::SANS_SEMIBOLD
+            } else {
+                crate::theme::MONO
+            },
             ..Text::default()
         });
     }

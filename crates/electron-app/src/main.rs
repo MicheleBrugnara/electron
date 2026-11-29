@@ -4,12 +4,17 @@ mod analysis;
 mod editor;
 mod examples;
 mod flow;
+mod help;
 mod history;
+mod icons;
 mod parts;
 mod plot;
+mod prefs;
 mod scope;
 mod symbols;
 mod templates;
+mod theme;
+mod widgets;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -51,14 +56,36 @@ fn e12_step(value: f64, up: bool) -> f64 {
     }
 }
 
+/// Il campo di ricerca della tavolozza (Ctrl+F lo attiva).
+const SEARCH_FIELD: &str = "search-field";
+
 fn main() -> iced::Result {
-    iced::application(App::new, App::update, App::view)
+    let mut app = iced::application(App::new, App::update, App::view)
         .title(App::title)
-        .theme(Theme::TokyoNight)
+        .theme(App::theme)
         .subscription(App::subscription)
-        .window_size((1360.0, 860.0))
-        .antialiasing(true)
-        .run()
+        .window_size((1440.0, 900.0))
+        .default_font(theme::SANS)
+        .antialiasing(true);
+    for f in theme::FONT_FILES {
+        app = app.font(f);
+    }
+    app.run()
+}
+
+/// La scheda del pannello di sinistra.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftTab {
+    Parts,
+    Templates,
+    Examples,
+}
+
+/// Le finestre sovrapposte dell'aiuto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overlay {
+    Welcome,
+    Shortcuts,
 }
 
 /// Lo strumento attivo nell'editor.
@@ -288,6 +315,18 @@ pub enum Message {
     ShowPanel(Panel),
     ShowSheet(&'static str),
     Link(markdown::Uri),
+    ToggleTheme,
+    ShowLeftTab(LeftTab),
+    Search(String),
+    FocusSearch,
+    /// Invio nel campo di ricerca: sceglie il primo componente trovato.
+    SearchSubmit,
+    ToggleGroup(&'static str),
+    ShowOverlay(Option<Overlay>),
+    WelcomeOnStart(bool),
+    ToggleInstruments,
+    /// Apre o chiude l'interruttore selezionato.
+    ToggleSwitch,
 }
 
 pub struct App {
@@ -342,6 +381,16 @@ pub struct App {
     sweep_points: String,
     sweep_log: bool,
     sweep: Option<Result<SweepResult, String>>,
+    prefs: prefs::Prefs,
+    left_tab: LeftTab,
+    search: String,
+    /// Gruppi della tavolozza chiusi.
+    collapsed: std::collections::BTreeSet<&'static str>,
+    overlay: Option<Overlay>,
+    show_instruments: bool,
+    /// Interruttore già selezionato su cui si è premuto: se non si trascina, il rilascio
+    /// lo commuta.
+    press_toggle: Option<ComponentId>,
 }
 
 /// I fili com'erano all'inizio di un trascinamento e, per quelli collegati al componente,
@@ -443,7 +492,30 @@ impl App {
             sweep_points: "50".into(),
             sweep_log: false,
             sweep: None,
+            prefs: prefs::Prefs::load(),
+            left_tab: LeftTab::Parts,
+            search: String::new(),
+            collapsed: std::collections::BTreeSet::new(),
+            overlay: None,
+            show_instruments: true,
+            press_toggle: None,
         };
+        // ELECTRON_TEMA=chiaro|scuro sceglie il tema senza toccare le preferenze.
+        match std::env::var("ELECTRON_TEMA").as_deref() {
+            Ok("chiaro") => app.prefs.dark = false,
+            Ok("scuro") => app.prefs.dark = true,
+            _ => {}
+        }
+        if app.prefs.welcome {
+            app.overlay = Some(Overlay::Welcome);
+        }
+        // ELECTRON_AIUTO=benvenuto|scorciatoie|no apre (o chiude) una finestra d'aiuto.
+        match std::env::var("ELECTRON_AIUTO").as_deref() {
+            Ok("benvenuto") => app.overlay = Some(Overlay::Welcome),
+            Ok("scorciatoie") => app.overlay = Some(Overlay::Shortcuts),
+            Ok("no") => app.overlay = None,
+            _ => {}
+        }
         // ELECTRON_ESEMPIO=n apre l'esempio n all'avvio (utile per prove e schermate).
         let example = std::env::var("ELECTRON_ESEMPIO")
             .ok()
@@ -475,6 +547,20 @@ impl App {
         {
             let _ = app.update(Message::ShowInstrument(i));
         }
+        // ELECTRON_SELEZIONA=R1 seleziona un componente, ELECTRON_CERCA=testo riempie la
+        // ricerca della tavolozza (per le schermate).
+        if let Ok(name) = std::env::var("ELECTRON_SELEZIONA") {
+            let id = app
+                .schematic
+                .components
+                .iter()
+                .find(|c| c.name == name)
+                .map(|c| c.id);
+            app.select(id);
+        }
+        if let Ok(q) = std::env::var("ELECTRON_CERCA") {
+            app.search = q;
+        }
         // L'esempio aperto all'avvio è il punto di partenza: non si annulla.
         app.history = history::History::new(&app.schematic);
         app
@@ -490,6 +576,10 @@ impl App {
             ),
             None => "ElectrON".into(),
         }
+    }
+
+    fn theme(&self) -> Theme {
+        theme::theme(self.prefs.dark)
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -515,6 +605,13 @@ impl App {
                 Key::Character("y") if modifiers.command() => Some(Message::Redo),
                 Key::Character("s") if modifiers.command() => Some(Message::Save),
                 Key::Character("o") if modifiers.command() => Some(Message::Open),
+                Key::Character("n") if modifiers.command() => Some(Message::New),
+                Key::Character("f") if modifiers.command() => Some(Message::FocusSearch),
+                Key::Character("?") | Key::Named(Named::F1) => {
+                    Some(Message::ShowOverlay(Some(Overlay::Shortcuts)))
+                }
+                Key::Character("i") => Some(Message::ToggleCurrents),
+                Key::Named(Named::Space) => Some(Message::ToggleSwitch),
                 Key::Character("r") => Some(Message::Rotate),
                 Key::Character("w") => Some(Message::SelectTool(Tool::Wire)),
                 Key::Character("p") => Some(Message::SelectTool(Tool::Probe)),
@@ -577,6 +674,21 @@ impl App {
             }
         }
         counts
+    }
+
+    /// La corrente che entra dal primo terminale di un componente (per un diodo, quella
+    /// diretta dall'anodo al catodo), nel punto di lavoro.
+    pub fn component_current(&self, id: ComponentId) -> Option<f64> {
+        let (n, op) = self.dc_ok()?;
+        let idx = n.elements.iter().position(|e| e.component == id)?;
+        op.terminal_currents.get(idx)?.first().copied()
+    }
+
+    /// La tensione tra il primo e il secondo terminale di un componente.
+    pub fn component_voltage(&self, id: ComponentId) -> Option<f64> {
+        let (n, op) = self.dc_ok()?;
+        let e = n.elements.iter().find(|e| e.component == id)?;
+        Some(op.voltage(e.nodes[0]) - op.voltage(*e.nodes.get(1)?))
     }
 
     /// Tensione, corrente e potenza di un componente, come le misurerebbe un multimetro.
@@ -740,6 +852,35 @@ impl App {
                     fa(i[0])
                 )
             }
+            ComponentKind::Ammeter => format!("{}\nI = {}", e.name, fa(i[0])),
+            ComponentKind::Voltmeter => format!("{}\nV = {}", e.name, fv(v(0) - v(1))),
+            ComponentKind::Switch { closed } => format!(
+                "{} · {}\nV = {}\nI = {}",
+                e.name,
+                if *closed { "chiuso" } else { "aperto" },
+                fv(v(0) - v(1)),
+                fa(i[0])
+            ),
+            ComponentKind::Lamp { power, .. } => {
+                let p = (v(0) - v(1)) * i[0];
+                format!(
+                    "{} · {:.0}% della potenza nominale\nV = {}\nI = {}\nP = {}",
+                    e.name,
+                    100.0 * p / power,
+                    fv(v(0) - v(1)),
+                    fa(i[0]),
+                    fw(p)
+                )
+            }
+            ComponentKind::Potentiometer { .. } => format!(
+                "{}\nV(A–cursore) = {}\nV(cursore–B) = {}\nV cursore = {}\nI(A) = {}\nI(B) = {}",
+                e.name,
+                fv(v(0) - v(1)),
+                fv(v(1) - v(2)),
+                fv(v(1)),
+                fa(i[0]),
+                fa(i[2])
+            ),
             _ => {
                 let volt = v(0) - v(1);
                 let p = volt * i[0];
@@ -1110,6 +1251,16 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        // Le azioni della finestra di benvenuto la chiudono.
+        if matches!(
+            message,
+            Message::New
+                | Message::LoadExample(_)
+                | Message::InsertTemplate(_)
+                | Message::ShowLeftTab(_)
+        ) {
+            self.overlay = None;
+        }
         match message {
             Message::SelectTool(tool) => {
                 self.tool = tool;
@@ -1128,6 +1279,12 @@ impl App {
                             let double = self.last_click.is_some_and(|(last, t)| {
                                 last == id && now.duration_since(t).as_millis() < 450
                             });
+                            let is_switch = self
+                                .schematic
+                                .component(id)
+                                .is_some_and(|c| matches!(c.kind, ComponentKind::Switch { .. }));
+                            self.press_toggle =
+                                (is_switch && self.selected == Some(id)).then_some(id);
                             self.select(Some(id));
                             if double {
                                 self.last_click = None;
@@ -1218,8 +1375,16 @@ impl App {
                     self.select_area(a, b);
                 }
                 self.drag_wires = None;
-                if self.dragging.take().is_some() && self.moved {
+                let moved = self.moved;
+                if self.dragging.take().is_some() && moved {
                     self.changed();
+                }
+                if let Some(id) = self.press_toggle.take() {
+                    if !moved && self.selected == Some(id) {
+                        // Il doppio clic non deve scattare dopo una commutazione.
+                        self.last_click = None;
+                        return self.update(Message::ToggleSwitch);
+                    }
                 }
             }
             Message::CloseDialog => self.dialog = None,
@@ -1237,7 +1402,9 @@ impl App {
                 }
             }
             Message::Cancel => {
-                if self.dialog.is_some() {
+                if self.overlay.is_some() {
+                    self.overlay = None;
+                } else if self.dialog.is_some() {
                     self.dialog = None;
                 } else if self.wire_start.is_some() {
                     self.wire_start = None;
@@ -1424,6 +1591,7 @@ impl App {
             }
             Message::ToggleCurrents => self.show_currents = !self.show_currents,
             Message::ShowInstrument(i) => {
+                self.show_instruments = true;
                 self.instrument = i;
                 if i == Instrument::Bode && self.bode.is_none() {
                     self.run_bode();
@@ -1457,6 +1625,63 @@ impl App {
                 self.panel = Panel::Theory;
             }
             Message::Link(_) => {}
+            Message::ToggleTheme => {
+                self.prefs.dark = !self.prefs.dark;
+                self.prefs.save();
+            }
+            Message::ShowLeftTab(t) => self.left_tab = t,
+            Message::Search(q) => {
+                self.search = q;
+                self.left_tab = LeftTab::Parts;
+            }
+            Message::FocusSearch => {
+                self.left_tab = LeftTab::Parts;
+                return iced::widget::operation::focus(SEARCH_FIELD)
+                    .chain(iced::widget::operation::select_all(SEARCH_FIELD));
+            }
+            Message::SearchSubmit => {
+                if let Some(kind) = self
+                    .palette_matches()
+                    .into_iter()
+                    .flat_map(|(_, k)| k)
+                    .next()
+                {
+                    self.tool = Tool::Place(kind);
+                    self.place_rotation = Rotation::R0;
+                    self.wire_start = None;
+                }
+            }
+            Message::ToggleGroup(g) => {
+                if !self.collapsed.remove(g) {
+                    self.collapsed.insert(g);
+                }
+            }
+            Message::ShowOverlay(o) => self.overlay = o,
+            Message::WelcomeOnStart(on) => {
+                self.prefs.welcome = on;
+                self.prefs.save();
+            }
+            Message::ToggleInstruments => self.show_instruments = !self.show_instruments,
+            Message::ToggleSwitch => {
+                let toggled = self
+                    .selected
+                    .and_then(|id| self.schematic.component_mut(id))
+                    .and_then(|c| match &mut c.kind {
+                        ComponentKind::Switch { closed } => {
+                            *closed = !*closed;
+                            Some(*closed)
+                        }
+                        _ => None,
+                    });
+                if let Some(closed) = toggled {
+                    self.changed();
+                    self.status = Some(if closed {
+                        "Interruttore chiuso".into()
+                    } else {
+                        "Interruttore aperto".into()
+                    });
+                }
+            }
         }
         Task::none()
     }
@@ -1503,8 +1728,6 @@ impl App {
     // ---- Interfaccia ----
 
     fn view(&self) -> Element<'_, Message> {
-        let top = self.view_top_bar();
-        let left = self.view_palette();
         let right = match self.panel {
             Panel::Properties => self.view_properties(),
             Panel::Theory => self.view_theory(),
@@ -1515,131 +1738,510 @@ impl App {
         let center = column![
             self.view_banner(),
             container(editor).width(Length::Fill).height(Length::Fill),
+            widgets::hrule(),
             self.view_instruments(),
         ];
+        let vline = || {
+            container(space())
+                .width(1)
+                .height(Length::Fill)
+                .style(theme::divider)
+        };
         let main: Element<'_, Message> = column![
-            top,
-            row![left, center.width(Length::Fill), right].height(Length::Fill)
+            self.view_top_bar(),
+            widgets::hrule(),
+            row![
+                self.view_left(),
+                vline(),
+                center.width(Length::Fill),
+                vline(),
+                right
+            ]
+            .height(Length::Fill),
+            widgets::hrule(),
+            self.view_status_bar(),
         ]
         .into();
-        match self.view_dialog() {
-            Some(dialog) => iced::widget::stack![main, dialog].into(),
+        let overlay = match self.overlay {
+            Some(Overlay::Welcome) => Some(help::welcome(self.prefs.welcome)),
+            Some(Overlay::Shortcuts) => Some(help::shortcuts()),
+            None => self.view_dialog(),
+        };
+        match overlay {
+            Some(o) => iced::widget::stack![main, o].into(),
             None => main,
         }
     }
 
     fn view_top_bar(&self) -> Element<'_, Message> {
-        let tool = |label: &'static str, t: Tool| {
-            let b = button(text(label).size(14))
-                .padding([6, 12])
-                .on_press(Message::SelectTool(t));
-            if self.tool == t {
-                b.style(button::primary)
-            } else {
-                b.style(button::secondary)
-            }
+        use icons::Glyph as G;
+        let tb = widgets::tool_button::<Message>;
+        let tool = |g, title, key, detail, t: Tool| {
+            tb(
+                g,
+                title,
+                Some(key),
+                Some(detail),
+                Some(Message::SelectTool(t)),
+                self.tool == t,
+            )
         };
-        let bar = row![
-            text("ElectrON").size(20),
-            space::horizontal().width(16),
-            button(text("Nuovo").size(14))
-                .style(button::text)
-                .on_press(Message::New),
-            button(text("Apri…").size(14))
-                .style(button::text)
-                .on_press(Message::Open),
-            button(text("Salva").size(14))
-                .style(button::text)
-                .on_press(Message::Save),
-            button(text("Distinta").size(14))
-                .style(button::text)
-                .on_press(Message::Export(ExportKind::Bom)),
-            button(text("KiCad").size(14))
-                .style(button::text)
-                .on_press(Message::Export(ExportKind::Kicad)),
-            space::horizontal().width(12),
-            button(text("↶ Annulla").size(14))
-                .style(button::text)
-                .on_press_maybe(self.history.can_undo().then_some(Message::Undo)),
-            button(text("↷ Ripeti").size(14))
-                .style(button::text)
-                .on_press_maybe(self.history.can_redo().then_some(Message::Redo)),
-            space::horizontal().width(24),
-            tool("Seleziona (V)", Tool::Select),
-            tool("Filo (W)", Tool::Wire),
-            tool("Sonda (P)", Tool::Probe),
-            space::horizontal().width(12),
-            button(text("Correnti").size(14))
-                .padding([6, 12])
-                .style(if self.show_currents {
-                    button::primary
-                } else {
-                    button::secondary
-                })
-                .on_press(Message::ToggleCurrents),
-            space::horizontal(),
-            text(self.status.clone().unwrap_or_default())
-                .size(13)
-                .style(text::secondary),
+        let has_selection =
+            self.selected.is_some() || !self.multi.is_empty() || self.selected_wire.is_some();
+        let logo = row![
+            icons::icon(G::Chip, 20.0, icons::Tone::Accent),
+            text("ElectrON").size(16).font(theme::SANS_SEMIBOLD),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
+        let group = |items: Vec<Element<'static, Message>>| {
+            iced::widget::Row::from_vec(items)
+                .spacing(2)
+                .align_y(Alignment::Center)
+        };
+        let file = group(vec![
+            tb(
+                G::New,
+                "Nuovo schema",
+                Some("Ctrl N"),
+                None,
+                Some(Message::New),
+                false,
+            ),
+            tb(
+                G::Open,
+                "Apri…",
+                Some("Ctrl O"),
+                None,
+                Some(Message::Open),
+                false,
+            ),
+            tb(
+                G::Save,
+                "Salva",
+                Some("Ctrl S"),
+                None,
+                Some(Message::Save),
+                false,
+            ),
+            tb(
+                G::Layers,
+                "Distinta materiali",
+                None,
+                Some("Esporta l'elenco dei componenti da comprare (CSV)."),
+                Some(Message::Export(ExportKind::Bom)),
+                false,
+            ),
+            tb(
+                G::Export,
+                "Esporta per KiCad",
+                None,
+                Some("Netlist con le impronte, da importare nell'editor PCB."),
+                Some(Message::Export(ExportKind::Kicad)),
+                false,
+            ),
+        ]);
+        let edit = group(vec![
+            tb(
+                G::Undo,
+                "Annulla",
+                Some("Ctrl Z"),
+                None,
+                self.history.can_undo().then_some(Message::Undo),
+                false,
+            ),
+            tb(
+                G::Redo,
+                "Ripeti",
+                Some("Ctrl ⇧ Z"),
+                None,
+                self.history.can_redo().then_some(Message::Redo),
+                false,
+            ),
+        ]);
+        let tools = group(vec![
+            tool(
+                G::Select,
+                "Seleziona",
+                "V",
+                "Clic per scegliere, trascina per spostare, doppio clic per i valori.",
+                Tool::Select,
+            ),
+            tool(
+                G::Wire,
+                "Filo",
+                "W",
+                "Clic sul punto di partenza e poi sui punti successivi.",
+                Tool::Wire,
+            ),
+            tool(
+                G::Probe,
+                "Sonda dell'oscilloscopio",
+                "P",
+                "Clic su un filo: fino a due canali.",
+                Tool::Probe,
+            ),
+        ]);
+        let arrange = group(vec![
+            tb(
+                G::Rotate,
+                "Ruota",
+                Some("R"),
+                Some("Ruota di 90° il componente selezionato o quello da posizionare."),
+                (self.selected.is_some() || matches!(self.tool, Tool::Place(_)))
+                    .then_some(Message::Rotate),
+                false,
+            ),
+            tb(
+                G::Delete,
+                "Elimina",
+                Some("Canc"),
+                None,
+                has_selection.then_some(Message::Delete),
+                false,
+            ),
+        ]);
+        let view = group(vec![
+            tb(
+                G::Currents,
+                "Correnti animate",
+                Some("I"),
+                Some("I puntini scorrono nel verso della corrente convenzionale."),
+                Some(Message::ToggleCurrents),
+                self.show_currents,
+            ),
+            tb(
+                if self.prefs.dark { G::Sun } else { G::Moon },
+                if self.prefs.dark {
+                    "Tema chiaro"
+                } else {
+                    "Tema scuro"
+                },
+                None,
+                None,
+                Some(Message::ToggleTheme),
+                false,
+            ),
+            tb(
+                G::Keyboard,
+                "Scorciatoie da tastiera",
+                Some("F1"),
+                None,
+                Some(Message::ShowOverlay(Some(Overlay::Shortcuts))),
+                false,
+            ),
+            tb(
+                G::Help,
+                "Guida rapida",
+                None,
+                Some("Come si usa ElectrON in quattro passi."),
+                Some(Message::ShowOverlay(Some(Overlay::Welcome))),
+                false,
+            ),
+        ]);
+        let file_name = self
+            .file
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Schema senza nome".into());
+        let bar = row![
+            logo,
+            space::horizontal().width(theme::SPACE_LG),
+            file,
+            widgets::vrule(20.0),
+            edit,
+            widgets::vrule(20.0),
+            tools,
+            widgets::vrule(20.0),
+            arrange,
+            space::horizontal(),
+            text(file_name)
+                .size(theme::TEXT_SM)
+                .style(theme::text_secondary),
+            space::horizontal(),
+            view,
+        ]
+        .spacing(theme::SPACE_SM)
+        .align_y(Alignment::Center);
         container(bar)
-            .padding([8, 14])
+            .padding([6, 12])
             .width(Length::Fill)
-            .style(container::dark)
+            .style(theme::toolbar)
             .into()
     }
 
-    fn view_palette(&self) -> Element<'_, Message> {
-        let mut col = Column::new().spacing(6).padding(12).width(210);
-        for (group, items) in PartKind::groups() {
-            col = col.push(text(group).size(12).style(text::secondary));
+    /// Le voci della tavolozza che corrispondono alla ricerca, per gruppo.
+    fn palette_matches(&self) -> Vec<(&'static str, Vec<PartKind>)> {
+        let q = self.search.trim().to_lowercase();
+        PartKind::groups()
+            .into_iter()
+            .map(|(g, items)| {
+                let items = if q.is_empty() {
+                    items
+                } else {
+                    items
+                        .into_iter()
+                        .filter(|k| {
+                            let hay =
+                                format!("{} {} {}", g, k.label(), k.subtitle()).to_lowercase();
+                            q.split_whitespace().all(|w| hay.contains(w))
+                        })
+                        .collect()
+                };
+                (g, items)
+            })
+            .filter(|(_, items)| !items.is_empty())
+            .collect()
+    }
+
+    fn view_left(&self) -> Element<'_, Message> {
+        let tab = |label: &'static str, t: LeftTab| {
+            button(
+                text(label)
+                    .size(theme::TEXT_SM)
+                    .font(theme::SANS_MEDIUM)
+                    .width(Length::Fill)
+                    .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([5, 8])
+            .style(theme::tab(self.left_tab == t))
+            .on_press(Message::ShowLeftTab(t))
+        };
+        let tabs = container(
+            row![
+                tab("Componenti", LeftTab::Parts),
+                tab("Modelli", LeftTab::Templates),
+                tab("Esempi", LeftTab::Examples),
+            ]
+            .spacing(2),
+        )
+        .padding(3)
+        .style(|th: &Theme| {
+            let t = theme::tokens(th);
+            container::Style {
+                background: Some(t.chrome.into()),
+                border: iced::border::rounded(theme::RADIUS_MD + 2.0),
+                ..container::Style::default()
+            }
+        });
+        let body: Element<'_, Message> = match self.left_tab {
+            LeftTab::Parts => self.view_parts(),
+            LeftTab::Templates => self.view_templates(),
+            LeftTab::Examples => self.view_examples(),
+        };
+        container(
+            column![
+                container(tabs).padding(iced::Padding {
+                    top: 10.0,
+                    right: 10.0,
+                    bottom: 0.0,
+                    left: 10.0
+                }),
+                body
+            ]
+            .spacing(8),
+        )
+        .width(264)
+        .height(Length::Fill)
+        .style(theme::panel)
+        .into()
+    }
+
+    fn view_parts(&self) -> Element<'_, Message> {
+        let search = text_input("Cerca: 555, BC547, LED, regolatore…", &self.search)
+            .id(SEARCH_FIELD)
+            .on_input(Message::Search)
+            .on_submit(Message::SearchSubmit)
+            .padding([7, 10])
+            .size(theme::TEXT_MD)
+            .icon(text_input::Icon {
+                font: theme::SANS,
+                code_point: '⌕',
+                size: Some(15.0.into()),
+                spacing: 6.0,
+                side: text_input::Side::Left,
+            })
+            .style(theme::input(true));
+        let searching = !self.search.trim().is_empty();
+        let mut list = Column::new().spacing(2).padding(iced::Padding {
+            top: 0.0,
+            right: 12.0,
+            bottom: 12.0,
+            left: 10.0,
+        });
+        let groups = self.palette_matches();
+        if groups.is_empty() {
+            list = list.push(
+                container(
+                    column![
+                        text("Nessun componente trovato")
+                            .size(theme::TEXT_MD)
+                            .font(theme::SANS_MEDIUM),
+                        text("Prova con la sigla (1N4148), la famiglia (MOSFET) o la funzione (Zener).")
+                            .size(theme::TEXT_SM)
+                            .style(theme::text_secondary),
+                    ]
+                    .spacing(4),
+                )
+                .padding([12, 4]),
+            );
+        }
+        for (group, items) in groups {
+            let open = searching || !self.collapsed.contains(group);
+            let header = button(
+                row![
+                    icons::icon(
+                        if open {
+                            icons::Glyph::ChevronDown
+                        } else {
+                            icons::Glyph::ChevronRight
+                        },
+                        12.0,
+                        icons::Tone::Muted
+                    ),
+                    widgets::section(group),
+                    space::horizontal(),
+                    text(items.len().to_string())
+                        .size(theme::TEXT_XS)
+                        .style(theme::text_muted),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([7, 4])
+            .style(theme::ghost)
+            .on_press(Message::ToggleGroup(group));
+            list = list.push(header);
+            if !open {
+                continue;
+            }
             for kind in items {
                 let active = self.tool == Tool::Place(kind);
-                let b = button(text(kind.label()).size(14))
-                    .width(Length::Fill)
-                    .padding([5, 10])
-                    .on_press(Message::SelectTool(Tool::Place(kind)));
-                col = col.push(if active {
-                    b.style(button::primary)
-                } else {
-                    b.style(button::subtle)
-                });
+                let item = button(
+                    row![
+                        container(widgets::thumb(kind.create(), active, 46.0, 30.0)).center_y(30),
+                        column![
+                            text(kind.label())
+                                .size(theme::TEXT_MD)
+                                .font(theme::SANS_MEDIUM)
+                                .style(move |th: &Theme| text::Style {
+                                    color: Some(if active {
+                                        theme::tokens(th).accent
+                                    } else {
+                                        theme::tokens(th).text
+                                    })
+                                }),
+                            text(kind.subtitle())
+                                .size(theme::TEXT_XS)
+                                .style(theme::text_muted)
+                                .wrapping(text::Wrapping::WordOrGlyph),
+                        ]
+                        .spacing(1),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([5, 6])
+                .style(theme::list_item(active))
+                .on_press(Message::SelectTool(Tool::Place(kind)));
+                list = list.push(item);
             }
-            col = col.push(space::vertical().height(6));
+            list = list.push(space::vertical().height(4));
         }
-        col = col.push(text("Modelli di progetto").size(12).style(text::secondary));
-        for (i, t) in templates::TEMPLATES.iter().enumerate() {
-            col = col.push(
-                button(text(t.title).size(13))
-                    .width(Length::Fill)
-                    .padding([5, 10])
-                    .style(button::text)
-                    .on_press(Message::InsertTemplate(i)),
-            );
-        }
-        col = col.push(space::vertical().height(6));
-        col = col.push(text("Esempi").size(12).style(text::secondary));
-        for (i, ex) in examples::EXAMPLES.iter().enumerate() {
-            col = col.push(
-                button(text(ex.title).size(13))
-                    .width(Length::Fill)
-                    .padding([5, 10])
-                    .style(button::text)
-                    .on_press(Message::LoadExample(i)),
-            );
-        }
-        col = col.push(space::vertical().height(10));
+        column![
+            container(search).padding([0, 10]),
+            scrollable(list)
+                .height(Length::Fill)
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::new().width(6).scroller_width(6),
+                )),
+        ]
+        .spacing(8)
+        .into()
+    }
+
+    /// Una voce di elenco con titolo e sottotitolo (modelli ed esempi).
+    fn list_entry<'a>(
+        glyph: icons::Glyph,
+        title: &'a str,
+        subtitle: String,
+        on_press: Message,
+    ) -> Element<'a, Message> {
+        button(
+            row![
+                container(icons::icon(glyph, 16.0, icons::Tone::Normal))
+                    .padding(6)
+                    .style(theme::card),
+                column![
+                    text(title).size(theme::TEXT_MD).font(theme::SANS_MEDIUM),
+                    text(subtitle).size(theme::TEXT_XS).style(theme::text_muted),
+                ]
+                .spacing(1),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([6, 6])
+        .style(theme::list_item(false))
+        .on_press(on_press)
+        .into()
+    }
+
+    fn view_templates(&self) -> Element<'_, Message> {
+        let mut col = Column::new().spacing(2).padding(iced::Padding {
+            top: 4.0,
+            right: 12.0,
+            bottom: 12.0,
+            left: 10.0,
+        });
         col = col.push(
-            text("R ruota · Canc elimina · Esc annulla\nTasto destro trascina la vista\nRotella per lo zoom")
-                .size(11)
-                .style(text::secondary),
+            text("Blocchi pronti da aggiungere allo schema, con i valori già calcolati e la loro scheda di teoria.")
+                .size(theme::TEXT_SM)
+                .style(theme::text_secondary),
         );
-        container(scrollable(col))
-            .height(Length::Fill)
-            .style(container::rounded_box)
-            .into()
+        col = col.push(space::vertical().height(6));
+        for (i, t) in templates::TEMPLATES.iter().enumerate() {
+            let subtitle = electron_learn::sheet(t.sheet)
+                .map(|s| format!("Teoria: {}", s.title.to_lowercase()))
+                .unwrap_or_default();
+            col = col.push(Self::list_entry(
+                icons::Glyph::Sparkle,
+                t.title,
+                subtitle,
+                Message::InsertTemplate(i),
+            ));
+        }
+        scrollable(col).height(Length::Fill).into()
+    }
+
+    fn view_examples(&self) -> Element<'_, Message> {
+        let mut col = Column::new().spacing(2).padding(iced::Padding {
+            top: 4.0,
+            right: 12.0,
+            bottom: 12.0,
+            left: 10.0,
+        });
+        col = col.push(
+            text("Circuiti completi da studiare: si aprono con le sonde già messe e il transitorio calcolato.")
+                .size(theme::TEXT_SM)
+                .style(theme::text_secondary),
+        );
+        col = col.push(space::vertical().height(6));
+        for (i, ex) in examples::EXAMPLES.iter().enumerate() {
+            let n = (ex.build)().components.len();
+            col = col.push(Self::list_entry(
+                icons::Glyph::Book,
+                ex.title,
+                format!("{n} componenti · {} di simulazione", ex.t_stop),
+                Message::LoadExample(i),
+            ));
+        }
+        scrollable(col).height(Length::Fill).into()
     }
 
     fn view_banner(&self) -> Element<'_, Message> {
@@ -1648,120 +2250,346 @@ impl App {
             _ => None,
         };
         match message {
-            Some(m) => container(text(m).size(13))
-                .padding([6, 12])
+            Some(m) => container(
+                container(
+                    row![
+                        icons::icon(icons::Glyph::Info, 16.0, icons::Tone::Danger),
+                        column![
+                            text("Il circuito non si può risolvere")
+                                .size(theme::TEXT_MD)
+                                .font(theme::SANS_SEMIBOLD),
+                            text(m).size(theme::TEXT_SM).style(theme::text_secondary),
+                        ]
+                        .spacing(2),
+                    ]
+                    .spacing(10),
+                )
+                .padding([8, 12])
                 .width(Length::Fill)
-                .style(container::danger)
-                .into(),
+                .style(theme::alert),
+            )
+            .padding(8)
+            .style(|th: &Theme| container::Style::default().background(theme::tokens(th).canvas))
+            .into(),
             None => space().into(),
         }
     }
 
+    /// La barra di stato in basso: cosa fa lo strumento attivo, lo stato della simulazione
+    /// e l'ultimo messaggio.
+    fn view_status_bar(&self) -> Element<'_, Message> {
+        let hint: String = match self.tool {
+            Tool::Select => {
+                "Clic per selezionare · trascina per spostare · doppio clic per i valori · \
+                 trascina sul vuoto per un riquadro · tasto destro sposta la vista"
+                    .into()
+            }
+            Tool::Wire if self.wire_start.is_some() => {
+                "Clic per piegare o chiudere il filo · Esc per terminare".into()
+            }
+            Tool::Wire => "Clic sul punto di partenza del filo".into(),
+            Tool::Probe => {
+                "Clic su un filo o un terminale per una sonda (al massimo due) · clic sulla sonda per toglierla"
+                    .into()
+            }
+            Tool::Place(kind) => format!(
+                "Clic sul foglio per posizionare {} · R ruota · Esc torna alla selezione",
+                kind.label()
+            ),
+        };
+        let (dot, sim): (fn(&Theme) -> Color, String) = match &self.dc {
+            None => (|th| theme::tokens(th).text_3, "Schema vuoto".into()),
+            Some(Ok((_, op))) => (
+                |th| theme::tokens(th).success,
+                format!("Punto di lavoro calcolato ({} iterazioni)", op.iterations),
+            ),
+            Some(Err(_)) => (
+                |th| theme::tokens(th).danger,
+                "Errore nella simulazione".into(),
+            ),
+        };
+        let led = container(space().width(7).height(7)).style(move |th: &Theme| {
+            container::Style::default()
+                .background(dot(th))
+                .border(iced::border::rounded(4))
+        });
+        let n = self.schematic.components.len();
+        let bar = row![
+            text(hint).size(theme::TEXT_XS).style(theme::text_secondary),
+            space::horizontal(),
+            text(self.status.clone().unwrap_or_default())
+                .size(theme::TEXT_XS)
+                .style(theme::text_muted),
+            widgets::vrule(12.0),
+            text(format!(
+                "{n} {}",
+                if n == 1 { "componente" } else { "componenti" }
+            ))
+            .size(theme::TEXT_XS)
+            .style(theme::text_secondary),
+            widgets::vrule(12.0),
+            row![
+                led,
+                text(sim).size(theme::TEXT_XS).style(theme::text_secondary)
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(theme::SPACE_MD)
+        .align_y(Alignment::Center);
+        container(bar)
+            .padding([5, 12])
+            .width(Length::Fill)
+            .style(theme::toolbar)
+            .into()
+    }
+
+    /// Le linguette del pannello di destra.
+    fn view_right_tabs(&self) -> Element<'_, Message> {
+        let tab = |label: &'static str, glyph, p: Panel| {
+            let active = self.panel == p;
+            button(
+                row![
+                    icons::icon(
+                        glyph,
+                        14.0,
+                        if active {
+                            icons::Tone::Strong
+                        } else {
+                            icons::Tone::Normal
+                        }
+                    ),
+                    text(label).size(theme::TEXT_SM).font(theme::SANS_MEDIUM)
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([5, 8])
+            .style(theme::tab(active))
+            .on_press(Message::ShowPanel(p))
+        };
+        container(
+            row![
+                tab("Proprietà", icons::Glyph::Info, Panel::Properties),
+                tab("Teoria", icons::Glyph::Book, Panel::Theory),
+            ]
+            .spacing(2),
+        )
+        .padding(3)
+        .style(|th: &Theme| {
+            container::Style::default()
+                .background(theme::tokens(th).chrome)
+                .border(iced::border::rounded(theme::RADIUS_MD + 2.0))
+        })
+        .into()
+    }
+
+    fn right_panel<'a>(&'a self, body: Element<'a, Message>) -> Element<'a, Message> {
+        container(
+            column![
+                container(self.view_right_tabs()).padding(iced::Padding {
+                    top: 10.0,
+                    right: 10.0,
+                    bottom: 0.0,
+                    left: 10.0
+                }),
+                body
+            ]
+            .spacing(6),
+        )
+        .width(320)
+        .height(Length::Fill)
+        .style(theme::panel)
+        .into()
+    }
+
     fn view_properties(&self) -> Element<'_, Message> {
-        let mut col = Column::new().spacing(10).padding(14).width(300);
+        let mut col = Column::new()
+            .spacing(theme::SPACE_MD)
+            .padding(iced::Padding {
+                top: 8.0,
+                right: 16.0,
+                bottom: 16.0,
+                left: 14.0,
+            });
         let selected = self.selected.and_then(|id| self.schematic.component(id));
         if !self.multi.is_empty() || !self.multi_wires.is_empty() {
             let (nc, nw) = (self.multi.len(), self.multi_wires.len());
             let count = |n: usize, one: &str, many: &str| {
                 format!("{n} {}", if n == 1 { one } else { many })
             };
-            col = col.push(text("Selezione").size(18));
+            col = col.push(
+                text("Selezione multipla")
+                    .size(theme::TEXT_LG)
+                    .font(theme::SANS_SEMIBOLD),
+            );
             col = col.push(
                 text(format!(
                     "{} e {} selezionati.",
                     count(nc, "componente", "componenti"),
                     count(nw, "filo", "fili")
                 ))
-                .size(13),
+                .size(theme::TEXT_MD)
+                .style(theme::text_secondary),
             );
+            col = col.push(widgets::labeled_button(
+                icons::Glyph::Delete,
+                "Elimina la selezione",
+                icons::Tone::Danger,
+                Some(Message::Delete),
+                theme::danger,
+            ));
             col = col.push(
-                button(text("Elimina la selezione").size(13))
-                    .style(button::danger)
-                    .on_press(Message::Delete),
+                row![
+                    widgets::keycap("Canc"),
+                    text("elimina")
+                        .size(theme::TEXT_SM)
+                        .style(theme::text_muted),
+                    widgets::keycap("Esc"),
+                    text("annulla la selezione")
+                        .size(theme::TEXT_SM)
+                        .style(theme::text_muted),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
             );
-            col = col.push(
-                text("Oppure premi Canc. Esc annulla la selezione.")
-                    .size(12)
-                    .style(text::secondary),
-            );
-            return container(scrollable(col))
-                .height(Length::Fill)
-                .style(container::rounded_box)
-                .into();
+            return self.right_panel(scrollable(col).height(Length::Fill).into());
         }
         match selected {
             None => {
-                col = col.push(text("Proprietà").size(18));
                 col = col.push(
-                    text(
-                        "Seleziona un componente per modificarne i valori. Passa con il mouse \
-                         su un filo o su un componente per leggere tensioni e correnti.",
+                    container(
+                        column![
+                            icons::icon(icons::Glyph::Select, 22.0, icons::Tone::Muted),
+                            text("Nessun componente selezionato")
+                                .size(theme::TEXT_MD)
+                                .font(theme::SANS_SEMIBOLD),
+                            text(
+                                "Fai clic su un componente per vederne i valori e le misure. \
+                                 Passa con il mouse su un filo per leggerne la tensione.",
+                            )
+                            .size(theme::TEXT_SM)
+                            .style(theme::text_secondary)
+                            .align_x(Alignment::Center),
+                        ]
+                        .spacing(8)
+                        .align_x(Alignment::Center),
                     )
-                    .size(13)
-                    .style(text::secondary),
+                    .padding([24, 12])
+                    .width(Length::Fill)
+                    .style(theme::card),
                 );
-                if let Some((_, op)) = self.dc_ok() {
-                    col = col.push(
-                        text(format!(
-                            "Punto di lavoro calcolato in {} iterazioni.",
-                            op.iterations
-                        ))
-                        .size(12)
-                        .style(text::secondary),
-                    );
-                }
+                col = col.push(widgets::section("Per iniziare"));
+                let tip_row = |k: &'static str, what: &'static str| {
+                    row![
+                        container(widgets::keycap(k)).width(58),
+                        text(what).size(theme::TEXT_SM).style(theme::text_secondary)
+                    ]
+                    .align_y(Alignment::Center)
+                };
+                col = col.push(
+                    column![
+                        tip_row("Ctrl F", "cerca un componente"),
+                        tip_row("W", "disegna un filo"),
+                        tip_row("P", "metti una sonda"),
+                        tip_row("R", "ruota"),
+                        tip_row("F1", "tutte le scorciatoie"),
+                    ]
+                    .spacing(8),
+                );
             }
             Some(c) => {
-                col = col.push(text(format!("{} · {}", c.name, c.kind.display_name())).size(18));
+                let header = row![
+                    container(widgets::thumb(c.kind.clone(), false, 52.0, 36.0))
+                        .padding(6)
+                        .style(theme::card),
+                    column![
+                        text(&c.name).size(18).font(theme::SANS_SEMIBOLD),
+                        text(c.kind.display_name())
+                            .size(theme::TEXT_SM)
+                            .style(theme::text_secondary),
+                    ]
+                    .spacing(2),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center);
+                col = col.push(header);
+                col = col.push(widgets::hrule());
                 col = col.push(self.view_parameters(c, false));
                 if let Some(reading) = self.component_reading(c.id) {
-                    col = col.push(space::vertical().height(6));
+                    // La prima riga ripete il nome: si tiene solo lo stato, se c'è.
+                    let mut lines = reading.lines();
+                    let first = lines.next().unwrap_or_default();
+                    let state = first.split_once(" · ").map(|(_, s)| s.to_string());
+                    let body: Vec<String> = lines.map(str::to_string).collect();
+                    col = col.push(widgets::section("Misure · punto di lavoro DC"));
+                    let mut card = Column::new().spacing(4);
+                    if let Some(s) = state {
+                        card = card.push(
+                            text(s)
+                                .size(theme::TEXT_SM)
+                                .font(theme::SANS_MEDIUM)
+                                .style(theme::text_accent),
+                        );
+                    }
+                    for line in body {
+                        match line.split_once(" = ") {
+                            Some((k, v)) => {
+                                card = card.push(row![
+                                    text(k.to_string())
+                                        .size(theme::TEXT_SM)
+                                        .style(theme::text_secondary),
+                                    space::horizontal(),
+                                    text(v.to_string()).size(theme::TEXT_MD).font(theme::MONO),
+                                ]);
+                            }
+                            None => {
+                                card = card.push(
+                                    text(line).size(theme::TEXT_SM).style(theme::text_secondary),
+                                );
+                            }
+                        }
+                    }
                     col = col.push(
-                        text("Multimetro (punto di lavoro DC)")
-                            .size(12)
-                            .style(text::secondary),
-                    );
-                    col = col.push(
-                        container(text(reading).size(14).font(iced::Font::MONOSPACE))
-                            .padding(10)
+                        container(card)
+                            .padding([10, 12])
                             .width(Length::Fill)
-                            .style(container::bordered_box),
+                            .style(theme::card),
                     );
                 }
-                col = col.push(space::vertical().height(6));
                 col = col.push(
                     row![
-                        button(text("Ruota (R)").size(13))
-                            .style(button::secondary)
-                            .on_press(Message::Rotate),
-                        button(text("Elimina").size(13))
-                            .style(button::danger)
-                            .on_press(Message::Delete),
+                        widgets::labeled_button(
+                            icons::Glyph::Rotate,
+                            "Ruota",
+                            icons::Tone::Normal,
+                            Some(Message::Rotate),
+                            theme::secondary
+                        ),
+                        widgets::labeled_button(
+                            icons::Glyph::Delete,
+                            "Elimina",
+                            icons::Tone::Danger,
+                            Some(Message::Delete),
+                            theme::danger
+                        ),
                     ]
                     .spacing(8),
                 );
                 col = col.push(
-                    button(
-                        text(format!("Teoria: {}", c.kind.display_name().to_lowercase())).size(13),
+                    widgets::labeled_button(
+                        icons::Glyph::Book,
+                        "Come funziona",
+                        icons::Tone::Accent,
+                        Some(Message::ShowSheet(parts::sheet_for(&c.kind))),
+                        theme::ghost,
                     )
-                    .style(button::primary)
-                    .on_press(Message::ShowSheet(parts::sheet_for(&c.kind))),
+                    .width(Length::Fill),
                 );
             }
         }
-        col = col.push(space::vertical().height(10));
-        col = col.push(text("Schede di teoria").size(12).style(text::secondary));
-        for s in electron_learn::SHEETS {
-            col = col.push(
-                button(text(s.title).size(13))
-                    .style(button::text)
-                    .on_press(Message::ShowSheet(s.id)),
-            );
-        }
-        container(scrollable(col))
-            .height(Length::Fill)
-            .style(container::rounded_box)
-            .into()
+        self.right_panel(scrollable(col).height(Length::Fill).into())
     }
 
     /// Il modello di catalogo (o la forma d'onda) e i campi numerici di un componente,
@@ -1771,7 +2599,8 @@ impl App {
         c: &'a electron_core::Component,
         in_dialog: bool,
     ) -> Element<'a, Message> {
-        let mut col = Column::new().spacing(8);
+        let label = |s: String| text(s).size(theme::TEXT_SM).style(theme::text_secondary);
+        let mut col = Column::new().spacing(6);
         match &c.kind {
             ComponentKind::Diode { .. }
             | ComponentKind::Bjt { .. }
@@ -1795,22 +2624,56 @@ impl App {
                              componente del catalogo."
                     }
                 };
-                col = col.push(text("Componente").size(12).style(text::secondary));
-                col =
-                    col.push(pick_list(options, current, Message::PartChosen).width(Length::Fill));
-                col = col.push(text(description).size(12).style(text::secondary));
+                col = col.push(label("Componente di catalogo".into()));
+                col = col.push(
+                    pick_list(options, current, Message::PartChosen)
+                        .width(Length::Fill)
+                        .padding([6, 10])
+                        .text_size(theme::TEXT_MD),
+                );
+                col = col.push(
+                    text(description)
+                        .size(theme::TEXT_SM)
+                        .style(theme::text_muted),
+                );
+                col = col.push(space::vertical().height(4));
+            }
+            ComponentKind::Switch { closed } => {
+                col = col.push(label("Stato".into()));
+                col = col.push(
+                    widgets::labeled_button(
+                        icons::Glyph::Rotate,
+                        if *closed {
+                            "Chiuso: fai clic per aprire"
+                        } else {
+                            "Aperto: fai clic per chiudere"
+                        },
+                        icons::Tone::Accent,
+                        Some(Message::ToggleSwitch),
+                        theme::secondary,
+                    )
+                    .width(Length::Fill),
+                );
+                col = col.push(
+                    text("Anche Spazio, o un clic sul simbolo quando è già selezionato.")
+                        .size(theme::TEXT_XS)
+                        .style(theme::text_muted),
+                );
             }
             ComponentKind::VoltageSource { waveform }
             | ComponentKind::CurrentSource { waveform } => {
-                col = col.push(text("Forma d'onda").size(12).style(text::secondary));
+                col = col.push(label("Forma d'onda".into()));
                 col = col.push(
                     pick_list(
                         WaveKind::ALL,
                         Some(WaveKind::of(waveform)),
                         Message::WaveChosen,
                     )
-                    .width(Length::Fill),
+                    .width(Length::Fill)
+                    .padding([6, 10])
+                    .text_size(theme::TEXT_MD),
                 );
+                col = col.push(space::vertical().height(4));
             }
             _ => {}
         }
@@ -1818,37 +2681,53 @@ impl App {
             let value = self.field_inputs.get(i).cloned().unwrap_or_default();
             let valid = parse_si(&value).is_some();
             col = col.push(
-                text(format!("{} ({})", f.label, f.unit))
-                    .size(12)
-                    .style(text::secondary),
+                row![
+                    label(f.label.to_string()),
+                    space::horizontal(),
+                    text(f.unit).size(theme::TEXT_XS).style(theme::text_muted)
+                ]
+                .align_y(Alignment::Center),
             );
             let mut input = text_input("valore, es. 4k7", &value)
                 .on_input(move |s| Message::FieldChanged(i, s))
-                .padding(6)
-                .style(move |theme: &Theme, status| {
-                    let mut s = text_input::default(theme, status);
-                    if !valid {
-                        s.border.color = Color::from_rgb(0.9, 0.35, 0.35);
-                    }
-                    s
-                });
+                .padding([6, 10])
+                .size(theme::TEXT_MD)
+                .font(theme::MONO)
+                .style(theme::input(valid));
             if in_dialog && i == 0 {
                 input = input.id(DIALOG_FIELD).on_submit(Message::CloseDialog);
             }
             if matches!(f.unit, "Ω" | "F" | "H") {
-                let step = |label: &'static str, up: bool| {
-                    button(text(label).size(12))
-                        .style(button::secondary)
-                        .padding([6, 9])
-                        .on_press(Message::StepField(i, up))
+                let step = |glyph, up: bool, title| {
+                    widgets::tip(
+                        button(icons::icon(glyph, 14.0, icons::Tone::Normal))
+                            .style(theme::secondary)
+                            .padding([7, 7])
+                            .on_press(Message::StepField(i, up)),
+                        title,
+                        None,
+                        None,
+                        iced::widget::tooltip::Position::Top,
+                    )
                 };
                 col = col.push(
-                    row![input, step("▼", false), step("▲", true)]
-                        .spacing(4)
-                        .align_y(Alignment::Center),
+                    row![
+                        input,
+                        step(icons::Glyph::ChevronDown, false, "Valore E12 precedente"),
+                        step(icons::Glyph::ChevronUp, true, "Valore E12 successivo"),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
                 );
             } else {
                 col = col.push(input);
+            }
+            if !valid {
+                col = col.push(
+                    text("Scrivi un numero, anche con i prefissi: 4k7, 100n, 2.2u, 1M.")
+                        .size(theme::TEXT_XS)
+                        .style(theme::text_danger),
+                );
             }
         }
         col.into()
@@ -1861,95 +2740,123 @@ impl App {
             .filter(|&id| self.selected == Some(id))
             .and_then(|id| self.schematic.component(id))?;
         let has_fields = !parts::fields(&c.kind).is_empty();
-        let mut col = Column::new().spacing(10).padding(18).width(340);
+        let mut col = Column::new().spacing(14).padding(20).width(360);
         col = col.push(
             row![
-                text(format!("{} · {}", c.name, c.kind.display_name())).size(18),
+                container(widgets::thumb(c.kind.clone(), false, 44.0, 30.0))
+                    .padding(5)
+                    .style(theme::card),
+                column![
+                    text(&c.name)
+                        .size(theme::TEXT_LG)
+                        .font(theme::SANS_SEMIBOLD),
+                    text(c.kind.display_name())
+                        .size(theme::TEXT_SM)
+                        .style(theme::text_secondary),
+                ]
+                .spacing(2),
                 space::horizontal(),
-                button(text("✕").size(14))
-                    .style(button::text)
+                button(icons::icon(icons::Glyph::Close, 16.0, icons::Tone::Normal))
+                    .padding(6)
+                    .style(theme::icon_button)
                     .on_press(Message::CloseDialog),
             ]
+            .spacing(12)
             .align_y(Alignment::Center),
         );
         col = col.push(self.view_parameters(c, true));
-        if !has_fields {
-            col = col.push(
-                text("Questo componente non ha valori da impostare.")
-                    .size(12)
-                    .style(text::secondary),
-            );
-        }
         col = col.push(
             text(if has_fields {
-                "Le modifiche si applicano mentre scrivi. ▲▼ passano al valore E12 vicino. \
-                 Invio o Esc chiudono."
+                "Le modifiche si applicano mentre scrivi. Le frecce passano al valore E12 \
+                 vicino. Invio o Esc chiudono."
             } else {
-                "Esc chiude."
+                "Questo componente non ha valori da impostare. Esc chiude."
             })
-            .size(12)
-            .style(text::secondary),
+            .size(theme::TEXT_XS)
+            .style(theme::text_muted),
         );
         col = col.push(
             row![
-                button(text("Ruota (R)").size(13))
-                    .style(button::secondary)
-                    .on_press(Message::Rotate),
-                button(text("Elimina").size(13))
-                    .style(button::danger)
-                    .on_press(Message::Delete),
+                widgets::labeled_button(
+                    icons::Glyph::Rotate,
+                    "Ruota",
+                    icons::Tone::Normal,
+                    Some(Message::Rotate),
+                    theme::secondary
+                ),
+                widgets::labeled_button(
+                    icons::Glyph::Delete,
+                    "Elimina",
+                    icons::Tone::Danger,
+                    Some(Message::Delete),
+                    theme::danger
+                ),
                 space::horizontal(),
-                button(text("Fatto").size(13))
-                    .style(button::primary)
+                button(text("Fatto").size(theme::TEXT_MD).font(theme::SANS_MEDIUM))
+                    .padding([6, 16])
+                    .style(theme::primary)
                     .on_press(Message::CloseDialog),
             ]
             .spacing(8),
         );
-        let card = container(col).style(|theme: &Theme| {
-            let mut s = container::rounded_box(theme);
-            s.background = Some(theme.extended_palette().background.base.color.into());
-            s.border = s
-                .border
-                .rounded(10)
-                .width(1)
-                .color(theme.extended_palette().background.strong.color);
-            s
-        });
-        let backdrop =
-            iced::widget::mouse_area(iced::widget::center(iced::widget::opaque(card)).style(
-                |_| container::Style::default().background(Color::from_rgba(0.0, 0.0, 0.0, 0.35)),
-            ))
-            .on_press(Message::CloseDialog);
-        Some(iced::widget::opaque(backdrop))
+        Some(help::modal(col.into(), Message::CloseDialog))
     }
 
     fn view_theory(&self) -> Element<'_, Message> {
-        let header = row![button(text("← Proprietà").size(13))
-            .style(button::text)
-            .on_press(Message::ShowPanel(Panel::Properties)),];
-        let body = markdown::view(&self.sheet_items, Theme::TokyoNight).map(Message::Link);
-        container(
-            column![header, scrollable(container(body).padding(14))]
-                .spacing(4)
-                .padding(8),
-        )
-        .width(340)
-        .height(Length::Fill)
-        .style(container::rounded_box)
-        .into()
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct SheetChoice(&'static str, &'static str);
+        impl std::fmt::Display for SheetChoice {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.1)
+            }
+        }
+        let options: Vec<SheetChoice> = electron_learn::SHEETS
+            .iter()
+            .map(|s| SheetChoice(s.id, s.title))
+            .collect();
+        let current = options.iter().find(|o| o.0 == self.sheet_id).cloned();
+        let picker = pick_list(options, current, |c: SheetChoice| Message::ShowSheet(c.0))
+            .width(Length::Fill)
+            .padding([6, 10])
+            .text_size(theme::TEXT_MD);
+        let settings = markdown::Settings::with_text_size(14, markdown::Style::from(&self.theme()));
+        let body = markdown::view(&self.sheet_items, settings).map(Message::Link);
+        let col = column![
+            container(picker).padding([0, 14]),
+            scrollable(container(body).padding(iced::Padding {
+                top: 4.0,
+                right: 18.0,
+                bottom: 18.0,
+                left: 14.0
+            }))
+            .height(Length::Fill),
+        ]
+        .spacing(8)
+        .padding(iced::Padding {
+            top: 6.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        });
+        self.right_panel(col.into())
     }
 
     fn view_instruments(&self) -> Element<'_, Message> {
-        let mut tabs = row![].spacing(4);
+        let mut tabs = row![].spacing(2).align_y(Alignment::Center);
+        tabs = tabs.push(widgets::section("Strumenti"));
+        tabs = tabs.push(space::horizontal().width(8));
         for i in Instrument::ALL {
-            let b = button(text(i.label()).size(13))
+            let active = self.show_instruments && self.instrument == i;
+            tabs = tabs.push(
+                button(
+                    text(i.label())
+                        .size(theme::TEXT_SM)
+                        .font(theme::SANS_MEDIUM),
+                )
                 .padding([4, 12])
-                .on_press(Message::ShowInstrument(i));
-            tabs = tabs.push(if self.instrument == i {
-                b.style(button::primary)
-            } else {
-                b.style(button::secondary)
-            });
+                .style(theme::tab(active))
+                .on_press(Message::ShowInstrument(i)),
+            );
         }
         let sheet = match self.instrument {
             Instrument::Scope => "generatori",
@@ -1957,22 +2864,44 @@ impl App {
             Instrument::Bode => "bode",
             Instrument::Sweep => "sweep",
         };
-        tabs = tabs.push(space::horizontal()).push(
-            button(text("Teoria dello strumento").size(12))
-                .padding([4, 10])
-                .style(button::text)
-                .on_press(Message::ShowSheet(sheet)),
-        );
-        let body = match self.instrument {
-            Instrument::Scope => self.view_scope(),
-            Instrument::Fft => self.view_fft(),
-            Instrument::Bode => self.view_bode(),
-            Instrument::Sweep => self.view_sweep(),
-        };
-        container(column![tabs, body].spacing(6))
-            .padding(10)
+        tabs = tabs
+            .push(space::horizontal())
+            .push(widgets::labeled_button(
+                icons::Glyph::Book,
+                "Come si legge",
+                icons::Tone::Normal,
+                Some(Message::ShowSheet(sheet)),
+                theme::ghost,
+            ))
+            .push(widgets::tool_button(
+                if self.show_instruments {
+                    icons::Glyph::ChevronDown
+                } else {
+                    icons::Glyph::ChevronRight
+                },
+                if self.show_instruments {
+                    "Nascondi gli strumenti"
+                } else {
+                    "Mostra gli strumenti"
+                },
+                None,
+                Some("Più spazio per lo schema."),
+                Some(Message::ToggleInstruments),
+                false,
+            ));
+        let mut col = column![tabs].spacing(8);
+        if self.show_instruments {
+            col = col.push(match self.instrument {
+                Instrument::Scope => self.view_scope(),
+                Instrument::Fft => self.view_fft(),
+                Instrument::Bode => self.view_bode(),
+                Instrument::Sweep => self.view_sweep(),
+            });
+        }
+        container(col)
+            .padding([8, 12])
             .width(Length::Fill)
-            .style(container::rounded_box)
+            .style(theme::panel)
             .into()
     }
 
@@ -1983,29 +2912,36 @@ impl App {
             .enumerate()
             .filter_map(|(ch, &p)| {
                 Self::node_in(n, &self.schematic, p)
-                    .map(|node| (format!("CH{}", ch + 1), node, editor::CHANNEL_COLORS[ch]))
+                    .map(|node| (format!("CH{}", ch + 1), node, theme::CHANNELS[ch]))
             })
             .collect()
     }
 
     fn view_fft(&self) -> Element<'_, Message> {
         let controls = row![
-            text("Spettro delle tracce dell'oscilloscopio").size(14),
+            text("Spettro delle tracce dell'oscilloscopio").size(theme::TEXT_MD),
             checkbox(self.fft_steady)
                 .label("solo la seconda metà (regime)")
                 .on_toggle(Message::FftSteady)
-                .text_size(12),
+                .text_size(theme::TEXT_SM),
             space::horizontal(),
-            text("Durata").size(12).style(text::secondary),
+            text("Durata")
+                .size(theme::TEXT_SM)
+                .style(theme::text_secondary),
             text_input("10m", &self.t_stop)
                 .on_input(Message::TStop)
+                .style(theme::input(true))
                 .on_submit(Message::RunTransient)
                 .width(70)
                 .padding(4),
-            text("s").size(12).style(text::secondary),
-            button(text("Simula").size(13))
-                .style(button::primary)
-                .on_press(Message::RunTransient),
+            text("s").size(theme::TEXT_SM).style(theme::text_secondary),
+            widgets::labeled_button(
+                icons::Glyph::Play,
+                "Simula",
+                icons::Tone::OnAccent,
+                Some(Message::RunTransient),
+                theme::primary
+            ),
         ]
         .spacing(12)
         .align_y(Alignment::Center);
@@ -2068,31 +3004,39 @@ impl App {
             .bode_input()
             .and_then(|id| sources.iter().find(|s| s.id == id).cloned());
         let controls = row![
-            text("Ingresso").size(12).style(text::secondary),
+            text("Ingresso")
+                .size(theme::TEXT_SM)
+                .style(theme::text_secondary),
             pick_list(sources, current, Message::BodeSource)
                 .text_size(13)
                 .padding(4),
-            text("da").size(12).style(text::secondary),
+            text("da").size(theme::TEXT_SM).style(theme::text_secondary),
             text_input("10", &self.f_start)
                 .on_input(Message::FStart)
+                .style(theme::input(true))
                 .on_submit(Message::RunBode)
                 .width(70)
                 .padding(4),
-            text("a").size(12).style(text::secondary),
+            text("a").size(theme::TEXT_SM).style(theme::text_secondary),
             text_input("1M", &self.f_stop)
                 .on_input(Message::FStop)
+                .style(theme::input(true))
                 .on_submit(Message::RunBode)
                 .width(70)
                 .padding(4),
-            text("Hz").size(12).style(text::secondary),
-            button(text("Calcola").size(13))
-                .style(button::primary)
-                .on_press(Message::RunBode),
+            text("Hz").size(theme::TEXT_SM).style(theme::text_secondary),
+            widgets::labeled_button(
+                icons::Glyph::Play,
+                "Calcola",
+                icons::Tone::OnAccent,
+                Some(Message::RunBode),
+                theme::primary
+            ),
             space::horizontal(),
             checkbox(self.bode_impedance)
                 .label("Impedenza vista dal generatore")
                 .on_toggle(Message::BodeImpedance)
-                .text_size(12),
+                .text_size(theme::TEXT_SM),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -2153,7 +3097,7 @@ impl App {
             chart.series.push(plot::Series {
                 label: "|Z|".into(),
                 values: mag,
-                color: editor::CHANNEL_COLORS[0],
+                color: theme::CHANNELS[0],
                 right_axis: false,
                 dashed: false,
             });
@@ -2162,7 +3106,7 @@ impl App {
                 values: phase,
                 color: Color {
                     a: 0.75,
-                    ..editor::CHANNEL_COLORS[0]
+                    ..theme::CHANNELS[0]
                 },
                 right_axis: true,
                 dashed: true,
@@ -2234,31 +3178,40 @@ impl App {
                 .placeholder("Seleziona un componente nello schema")
                 .text_size(13)
                 .padding(4),
-            text("da").size(12).style(text::secondary),
+            text("da").size(theme::TEXT_SM).style(theme::text_secondary),
             text_input("0", &self.sweep_start)
                 .on_input(Message::SweepStart)
+                .style(theme::input(true))
                 .on_submit(Message::RunSweep)
                 .width(70)
                 .padding(4),
-            text("a").size(12).style(text::secondary),
+            text("a").size(theme::TEXT_SM).style(theme::text_secondary),
             text_input("10", &self.sweep_stop)
                 .on_input(Message::SweepStop)
+                .style(theme::input(true))
                 .on_submit(Message::RunSweep)
                 .width(70)
                 .padding(4),
-            text("punti").size(12).style(text::secondary),
+            text("punti")
+                .size(theme::TEXT_SM)
+                .style(theme::text_secondary),
             text_input("50", &self.sweep_points)
                 .on_input(Message::SweepPoints)
+                .style(theme::input(true))
                 .on_submit(Message::RunSweep)
                 .width(50)
                 .padding(4),
             checkbox(self.sweep_log)
                 .label("log")
                 .on_toggle(Message::SweepLog)
-                .text_size(12),
-            button(text("Avvia").size(13))
-                .style(button::primary)
-                .on_press(Message::RunSweep),
+                .text_size(theme::TEXT_SM),
+            widgets::labeled_button(
+                icons::Glyph::Play,
+                "Avvia",
+                icons::Tone::OnAccent,
+                Some(Message::RunSweep),
+                theme::primary
+            ),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -2286,7 +3239,7 @@ impl App {
                 chart.series.push(plot::Series {
                     label: format!("CH{}", ch + 1),
                     values: values.clone(),
-                    color: editor::CHANNEL_COLORS[ch],
+                    color: theme::CHANNELS[ch],
                     right_axis: false,
                     dashed: false,
                 });
@@ -2299,30 +3252,40 @@ impl App {
 
     fn view_scope(&self) -> Element<'_, Message> {
         let controls = row![
-            text("Transitorio").size(14),
-            text("durata").size(12).style(text::secondary),
+            text("Transitorio").size(theme::TEXT_MD),
+            text("durata")
+                .size(theme::TEXT_SM)
+                .style(theme::text_secondary),
             text_input("10m", &self.t_stop)
                 .on_input(Message::TStop)
+                .style(theme::input(true))
                 .on_submit(Message::RunTransient)
                 .width(80)
                 .padding(4),
-            text("passo").size(12).style(text::secondary),
+            text("passo")
+                .size(theme::TEXT_SM)
+                .style(theme::text_secondary),
             text_input("10u", &self.t_step)
                 .on_input(Message::TStep)
+                .style(theme::input(true))
                 .on_submit(Message::RunTransient)
                 .width(80)
                 .padding(4),
-            button(text("Avvia").size(13))
-                .style(button::primary)
-                .on_press(Message::RunTransient),
+            widgets::labeled_button(
+                icons::Glyph::Play,
+                "Avvia",
+                icons::Tone::OnAccent,
+                Some(Message::RunTransient),
+                theme::primary
+            ),
             space::horizontal(),
             text(match &self.transient {
                 Some(Ok((_, t))) => format!("{} campioni", t.time.len()),
                 Some(Err(e)) => e.clone(),
                 None => "Premi Avvia per simulare nel tempo".into(),
             })
-            .size(12)
-            .style(text::secondary),
+            .size(theme::TEXT_SM)
+            .style(theme::text_secondary),
         ]
         .spacing(8)
         .align_y(Alignment::Center);
@@ -2338,7 +3301,7 @@ impl App {
                         Some(scope::Trace {
                             label: format!("CH{} ({}, {})", ch + 1, p.x, p.y),
                             values: t.voltage_trace(node),
-                            color: editor::CHANNEL_COLORS[ch],
+                            color: theme::CHANNELS[ch],
                         })
                     })
                     .collect(),
@@ -2357,8 +3320,8 @@ impl App {
                         format_si(m.rms, "V"),
                         format_si(m.max - m.min, "V")
                     ))
-                    .size(12)
-                    .font(iced::Font::MONOSPACE)
+                    .size(theme::TEXT_SM)
+                    .font(theme::MONO)
                     .color(tr.color),
                 );
             }
@@ -2366,7 +3329,19 @@ impl App {
         let plot = canvas(scope::Scope { time, traces })
             .width(Length::Fill)
             .height(230);
-        column![controls, plot, readings].spacing(6).into()
+        column![
+            controls,
+            container(column![plot, container(readings).padding([2, 8])].spacing(4))
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 6.0,
+                    left: 0.0
+                })
+                .style(theme::screen)
+        ]
+        .spacing(6)
+        .into()
     }
 }
 
