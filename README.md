@@ -62,6 +62,18 @@ Applicazione desktop in Rust per macOS e Windows.
     magneti permanenti;
   - schede di teoria su fasori, potenze, rifasamento, sistemi trifase, trasformatore e
     motori.
+- **Impianti** (pulsante "Impianti" in alto):
+  - **protezioni**: fasce tempo-corrente dei magnetotermici in curva B, C e D e dei
+    fusibili gG, tempo di intervento con una corrente di prova e limite di selettività
+    tra una protezione a valle e una a monte;
+  - **linee**: dal carico alla sezione del cavo (PVC o EPR, tipo di posa, temperatura e
+    circuiti raggruppati) con le verifiche CEI 64-8: Ib ≤ In ≤ Iz, I2 ≤ 1,45 Iz, caduta
+    di tensione, corto circuito in fondo alla linea e I²t del cavo; un pulsante sceglie
+    sezione e protezione;
+  - **differenziale**: guasto a terra nel sistema TT, tensione delle masse, verifica
+    RA · IΔn ≤ 50 V, tempi di intervento istantaneo e selettivo, confronto con il
+    magnetotermico;
+  - scheda di teoria su protezioni e impianti.
 - **Componenti reali** dal catalogo, con i parametri dei datasheet:
   - diodi 1N4148, 1N4007, 1N5408, 1N5819, SS34, LED;
   - Zener BZX55C3V3, 1N4733A, 1N4742A;
@@ -101,7 +113,7 @@ Applicazione desktop in Rust per macOS e Windows.
 | --- | --- |
 | `electron-core` | Modello del circuito, schema, netlist, catalogo, unità, file |
 | `electron-sim` | Motore MNA: DC con Newton-Raphson, transitorio con trapezi ed Eulero; modelli di diodo e Zener, BJT (Ebers-Moll) e Darlington, MOSFET (livello 1), op-amp, regolatori, uscite digitali, driver di gate |
-| `electron-power` | Elettrotecnica: monofase, trifase, rifasamento, trasformatore, motori |
+| `electron-power` | Elettrotecnica e impianti: monofase, trifase, rifasamento, trasformatore, motori, protezioni, cavi |
 | `electron-learn` | Schede di teoria in Markdown |
 | `electron-app` | Interfaccia grafica con Iced (eseguibile `electron`) |
 

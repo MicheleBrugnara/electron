@@ -15,8 +15,10 @@
 //! - [`motor`]: motore asincrono (Steinmetz) e in corrente continua, con le curve
 //!   coppia-velocità e il punto di lavoro con un carico.
 
+pub mod cable;
 pub mod correction;
 pub mod motor;
+pub mod protection;
 pub mod single;
 pub mod three;
 pub mod transformer;
