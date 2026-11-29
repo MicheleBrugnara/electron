@@ -676,7 +676,7 @@ impl App {
             }
         }
         // ELECTRON_AREA=segnali apre l'area segnali; ELECTRON_SEGNALI=n sceglie lo strumento
-        // (0 filtri, 1 piano Z, 2 FFT, 3 spettrogramma), ELECTRON_SEGNALI_ESEMPIO=n l'esempio.
+        // (0 filtri, 1 piano Z, 2 FFT, 3 spettrogramma, 4 wavelet), ELECTRON_SEGNALI_ESEMPIO=n l'esempio.
         if area == "segnali" {
             app.workspace = Workspace::Dsp;
             app.overlay = None;

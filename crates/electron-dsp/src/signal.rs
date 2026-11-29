@@ -135,6 +135,61 @@ pub fn generate(components: &[Component], dc: f64, noise_rms: f64, fs: f64, n: u
         .collect()
 }
 
+/// Le funzioni di prova di Donoho e Johnstone, classiche per le wavelet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestFn {
+    /// Gradini: costante a tratti.
+    Blocks,
+    /// Picchi stretti di larghezze diverse.
+    Bumps,
+    /// Sinusoide lenta con due salti.
+    HeaviSine,
+    /// Oscillazione che rallenta: la frequenza scende nel tempo.
+    Doppler,
+}
+
+impl TestFn {
+    /// Il valore in t ∈ [0, 1).
+    pub fn eval(&self, t: f64) -> f64 {
+        const POS: [f64; 11] = [
+            0.1, 0.13, 0.15, 0.23, 0.25, 0.40, 0.44, 0.65, 0.76, 0.78, 0.81,
+        ];
+        match self {
+            TestFn::Blocks => {
+                const H: [f64; 11] = [4.0, -5.0, 3.0, -4.0, 5.0, -4.2, 2.1, 4.3, -3.1, 2.1, -4.2];
+                POS.iter()
+                    .zip(H)
+                    .map(|(p, h)| if t >= *p { h } else { 0.0 })
+                    .sum::<f64>()
+                    / 2.5
+            }
+            TestFn::Bumps => {
+                const H: [f64; 11] = [4.0, 5.0, 3.0, 4.0, 5.0, 4.2, 2.1, 4.3, 3.1, 5.1, 4.2];
+                const W: [f64; 11] = [
+                    0.005, 0.005, 0.006, 0.01, 0.01, 0.03, 0.01, 0.01, 0.005, 0.008, 0.005,
+                ];
+                POS.iter()
+                    .zip(H)
+                    .zip(W)
+                    .map(|((p, h), w)| h / (1.0 + ((t - p) / w).abs().powi(4)))
+                    .sum::<f64>()
+                    / 2.5
+            }
+            TestFn::HeaviSine => {
+                (4.0 * (4.0 * PI * t).sin() - (t - 0.3).signum() - (0.72 - t).signum()) / 2.5
+            }
+            TestFn::Doppler => {
+                2.0 * (t * (1.0 - t)).max(0.0).sqrt() * (2.0 * PI * 1.05 / (t + 0.05)).sin()
+            }
+        }
+    }
+
+    /// `n` campioni su [0, 1).
+    pub fn samples(&self, n: usize) -> Vec<f64> {
+        (0..n).map(|i| self.eval(i as f64 / n as f64)).collect()
+    }
+}
+
 /// Il valore efficace.
 pub fn rms(x: &[f64]) -> f64 {
     if x.is_empty() {

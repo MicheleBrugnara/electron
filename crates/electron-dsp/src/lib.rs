@@ -13,7 +13,8 @@
 //! - [`export`]: i coefficienti come codice C per un microcontrollore.
 //! - [`fft`], [`spectrum`]: FFT di lunghezza qualsiasi, spettro con finestre e
 //!   zero-padding, spettrogramma (STFT).
-//! - [`signal`]: segnali di prova.
+//! - [`signal`]: segnali di prova, anche le funzioni di Donoho e Johnstone.
+//! - [`wavelet`]: DWT, scomposizione in livelli, pulizia dal rumore, CWT.
 
 pub mod cplx;
 pub mod design;
@@ -27,6 +28,7 @@ pub mod remez;
 pub mod roots;
 pub mod signal;
 pub mod spectrum;
+pub mod wavelet;
 pub mod window;
 
 pub use electron_rf::Complex;
