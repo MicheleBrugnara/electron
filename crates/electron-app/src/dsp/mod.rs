@@ -5,9 +5,11 @@
 //! I calcoli sono nel crate `electron-dsp`.
 
 mod chart;
+mod convview;
 mod fftview;
 mod filters;
 mod levels;
+mod samplingview;
 mod spectrogram;
 mod stftview;
 mod waveletview;
@@ -31,15 +33,19 @@ pub enum DspTool {
     Fft,
     Stft,
     Wavelet,
+    Sampling,
+    Conv,
 }
 
 impl DspTool {
-    pub const ALL: [DspTool; 5] = [
+    pub const ALL: [DspTool; 7] = [
         DspTool::Filters,
         DspTool::ZPlane,
         DspTool::Fft,
         DspTool::Stft,
         DspTool::Wavelet,
+        DspTool::Sampling,
+        DspTool::Conv,
     ];
 }
 
@@ -51,6 +57,8 @@ pub enum Msg {
     Fft(fftview::Msg),
     Stft(stftview::Msg),
     Wavelet(waveletview::Msg),
+    Sampling(samplingview::Msg),
+    Conv(convview::Msg),
     /// Un esempio dello strumento aperto (per l'ambiente di sviluppo).
     Example(usize),
 }
@@ -63,6 +71,8 @@ pub struct DspState {
     fft: fftview::FftState,
     stft: stftview::StftState,
     wavelet: waveletview::WaveletState,
+    sampling: samplingview::SamplingState,
+    conv: convview::ConvState,
 }
 
 /// Le schede di teoria dell'area.
@@ -71,6 +81,8 @@ pub const SHEETS: &[&str] = &[
     "trasformata-z",
     "analisi-spettrale",
     "wavelet",
+    "campionamento",
+    "convoluzione",
 ];
 
 impl DspState {
@@ -82,12 +94,16 @@ impl DspState {
             Msg::Fft(m) => self.fft.update(m),
             Msg::Stft(m) => self.stft.update(m),
             Msg::Wavelet(m) => self.wavelet.update(m),
+            Msg::Sampling(m) => self.sampling.update(m),
+            Msg::Conv(m) => self.conv.update(m),
             Msg::Example(n) => match self.tool {
                 DspTool::Filters => return self.filters.update(filters::example(n)),
                 DspTool::ZPlane => self.zplane.update(zdesign::example(n)),
                 DspTool::Fft => self.fft.update(fftview::example(n)),
                 DspTool::Stft => self.stft.update(stftview::example(n)),
                 DspTool::Wavelet => self.wavelet.update(waveletview::example(n)),
+                DspTool::Sampling => self.sampling.update(samplingview::example(n)),
+                DspTool::Conv => self.conv.update(convview::example(n)),
             },
         }
         Task::none()
@@ -101,6 +117,8 @@ impl DspState {
             DspTool::Fft => "Segnali · analizzatore FFT",
             DspTool::Stft => "Segnali · spettrogramma",
             DspTool::Wavelet => "Segnali · wavelet",
+            DspTool::Sampling => "Segnali · campionamento e quantizzazione",
+            DspTool::Conv => "Segnali · convoluzione e correlazione",
         }
     }
 
@@ -126,6 +144,14 @@ impl DspState {
                 "Passa sopra lo scalogramma per leggere tempo e frequenza · cambia famiglia e \
                  soglia e guarda quanti coefficienti restano"
             }
+            DspTool::Sampling => {
+                "Alza la frequenza oltre fs/2 e guarda dove ricade · cambia i bit del \
+                 convertitore e prova il dither"
+            }
+            DspTool::Conv => {
+                "Trascina n: la risposta all'impulso scorre sull'ingresso e l'uscita si \
+                 costruisce un campione alla volta"
+            }
         }
     }
 
@@ -139,19 +165,28 @@ impl DspState {
                 .on_press(Message::Dsp(Msg::Tool(t)))
                 .into()
         };
-        let tabs = segmented(vec![
-            tab("Filtri", DspTool::Filters),
-            tab("Piano Z", DspTool::ZPlane),
-            tab("FFT", DspTool::Fft),
-            tab("STFT", DspTool::Stft),
-            tab("Wavelet", DspTool::Wavelet),
-        ]);
+        let tabs = column![
+            segmented(vec![
+                tab("Filtri", DspTool::Filters),
+                tab("Piano Z", DspTool::ZPlane),
+                tab("Campioni", DspTool::Sampling),
+                tab("Convoluzione", DspTool::Conv),
+            ]),
+            segmented(vec![
+                tab("FFT", DspTool::Fft),
+                tab("STFT", DspTool::Stft),
+                tab("Wavelet", DspTool::Wavelet),
+            ]),
+        ]
+        .spacing(4);
         let body = match self.tool {
             DspTool::Filters => self.filters.view_left(),
             DspTool::ZPlane => self.zplane.view_left(),
             DspTool::Fft => self.fft.view_left(),
             DspTool::Stft => self.stft.view_left(),
             DspTool::Wavelet => self.wavelet.view_left(),
+            DspTool::Sampling => self.sampling.view_left(),
+            DspTool::Conv => self.conv.view_left(),
         };
         container(
             column![
@@ -183,6 +218,8 @@ impl DspState {
             DspTool::Fft => self.fft.view_center(),
             DspTool::Stft => self.stft.view_center(),
             DspTool::Wavelet => self.wavelet.view_center(),
+            DspTool::Sampling => self.sampling.view_center(),
+            DspTool::Conv => self.conv.view_center(),
         }
     }
 
@@ -193,11 +230,14 @@ impl DspState {
             DspTool::Fft => self.fft.view_results(),
             DspTool::Stft => self.stft.view_results(),
             DspTool::Wavelet => self.wavelet.view_results(),
+            DspTool::Sampling => self.sampling.view_results(),
+            DspTool::Conv => self.conv.view_results(),
         }
     }
 }
 
-/// Per le schermate: lo strumento `n` (0 filtri, 1 piano Z, 2 FFT, 3 spettrogramma, 4 wavelet).
+/// Per le schermate: lo strumento `n` (0 filtri, 1 piano Z, 2 FFT, 3 spettrogramma, 4 wavelet,
+/// 5 campionamento, 6 convoluzione).
 pub fn tool(n: usize) -> Msg {
     Msg::Tool(DspTool::ALL[n % DspTool::ALL.len()])
 }
