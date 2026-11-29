@@ -58,6 +58,8 @@ pub enum Glyph {
     Ladder,
     /// Un segnale campionato (steli sotto una sinusoide): l'area segnali.
     Wave,
+    /// Un pannello fotovoltaico inclinato con il sole: impianti industriali e FV.
+    Solar,
 }
 
 /// Il colore di un'icona.
@@ -580,6 +582,23 @@ pub fn draw(frame: &mut Frame, g: Glyph, k: f32, color: Color, width: f32) {
             s(poly(&[(12.0, 1.5), (12.0, 4.0)], false), frame);
             s(poly(&[(12.0, 20.0), (12.0, 22.5)], false), frame);
             s(poly(&[(10.0, 16.5), (14.0, 16.5)], false), frame);
+        }
+        Glyph::Solar => {
+            // Il pannello in prospettiva, con la griglia delle celle.
+            s(
+                poly(
+                    &[(4.0, 20.0), (8.0, 11.0), (21.0, 11.0), (17.0, 20.0)],
+                    true,
+                ),
+                frame,
+            );
+            s(poly(&[(6.0, 15.5), (19.0, 15.5)], false), frame);
+            s(poly(&[(10.5, 20.0), (14.5, 11.0)], false), frame);
+            // Il sole in alto a sinistra.
+            s(Path::circle(p(6.0, 5.0), 2.2 * k), frame);
+            s(poly(&[(10.0, 5.0), (11.5, 5.0)], false), frame);
+            s(poly(&[(6.0, 9.0), (6.0, 9.5)], false), frame);
+            s(poly(&[(9.0, 2.0), (10.0, 1.0)], false), frame);
         }
         Glyph::Wave => {
             let wave: Vec<(f32, f32)> = (0..=24)

@@ -9,6 +9,7 @@ mod flow;
 mod help;
 mod history;
 mod icons;
+mod industry;
 mod install;
 mod parts;
 mod plant;
@@ -99,6 +100,8 @@ pub enum Workspace {
     Install,
     Dsp,
     Plc,
+    /// Impianti industriali e fotovoltaici con i progetti tipo.
+    Industry,
 }
 
 /// Le finestre sovrapposte dell'aiuto.
@@ -365,6 +368,7 @@ pub enum Message {
     Rf(rf::Msg),
     Power(power::Msg),
     Plant(plant::Msg),
+    Industry(industry::Msg),
     Install(install::Msg),
     Plc(plc::Msg),
     Dsp(dsp::Msg),
@@ -436,6 +440,7 @@ pub struct App {
     rf: rf::RfState,
     power: power::PowerState,
     plant: plant::PlantState,
+    industry: industry::IndustryState,
     install: install::InstallState,
     plc: plc::PlcState,
     dsp: dsp::DspState,
@@ -551,6 +556,7 @@ impl App {
             rf: rf::RfState::default(),
             power: power::PowerState::default(),
             plant: plant::PlantState::default(),
+            industry: industry::IndustryState::default(),
             install: install::InstallState::default(),
             plc: plc::PlcState::default(),
             dsp: dsp::DspState::default(),
@@ -738,6 +744,29 @@ impl App {
             }
             if let Some(r) = n("ELECTRON_PLC_SEGMENTO") {
                 let _ = app.plc.update(plc::Msg::Select(r));
+            }
+        }
+        // ELECTRON_AREA=industria apre impianti industriali e FV; ELECTRON_INDUSTRIA=n sceglie
+        // lo strumento (0 progetto, 1 FV, 2 cabina, 3 motori), ELECTRON_INDUSTRIA_PROGETTO=n
+        // il progetto tipo e ELECTRON_INDUSTRIA_MOTORE=n la partenza motore.
+        if area == "industria" {
+            app.workspace = Workspace::Industry;
+            app.overlay = None;
+            let n = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok());
+            if let Some(e) = n("ELECTRON_INDUSTRIA_PROGETTO") {
+                let _ = app.industry.update(industry::template(e));
+            }
+            if let Some(t) = n("ELECTRON_INDUSTRIA") {
+                let _ = app.industry.update(industry::tool(t));
+            }
+            if let Some(i) = n("ELECTRON_INDUSTRIA_MOTORE") {
+                let _ = app.industry.update(industry::Msg::Select(i));
+            }
+            // ELECTRON_INDUSTRIA_SCHEMA=1 apre il quadro del progetto negli schemi.
+            if n("ELECTRON_INDUSTRIA_SCHEMA") == Some(1) {
+                let b = app.industry.board();
+                let _ = app.install.update(install::Msg::Load(Box::new(b)));
+                app.workspace = Workspace::Install;
             }
         }
         if area == "impianti" {
@@ -1496,6 +1525,7 @@ impl App {
                     Workspace::Plant => &["impianti"],
                     Workspace::Install => &["schemi", "impianti"],
                     Workspace::Plc => &["plc"],
+                    Workspace::Industry => &["industria-fv", "impianti"],
                     Workspace::Dsp => dsp::SHEETS,
                 };
                 if w != Workspace::Schema
@@ -1508,6 +1538,7 @@ impl App {
             Message::Rf(m) => return self.rf.update(m),
             Message::Power(m) => self.power.update(m),
             Message::Plant(m) => self.plant.update(m),
+            Message::Industry(m) => return self.industry.update(m),
             Message::Install(m) => return self.install.update(m),
             Message::Plc(m) => return self.plc.update(m),
             Message::Dsp(m) => return self.dsp.update(m),
@@ -2148,6 +2179,12 @@ impl App {
                 self.dsp.view_center(),
                 self.dsp.view_results(),
             )
+        } else if self.workspace == Workspace::Industry {
+            (
+                self.industry.view_left(),
+                self.industry.view_center(),
+                self.industry.view_results(),
+            )
         } else if self.workspace == Workspace::Plant {
             (
                 self.plant.view_left(),
@@ -2237,6 +2274,7 @@ impl App {
                 tab("Schemi", icons::Glyph::Sheet, Workspace::Install),
                 tab("Segnali", icons::Glyph::Wave, Workspace::Dsp),
                 tab("PLC", icons::Glyph::Ladder, Workspace::Plc),
+                tab("Industria e FV", icons::Glyph::Solar, Workspace::Industry),
             ]
             .spacing(2),
         )
@@ -2449,6 +2487,7 @@ impl App {
                 text(match (self.workspace, self.power.tool()) {
                     (Workspace::Install, _) => "Schemi · quadro e schema unifilare",
                     (Workspace::Plc, _) => "PLC · linguaggio a contatti e simulazione",
+                    (Workspace::Industry, _) => self.industry.tool().title(),
                     (Workspace::Dsp, _) => self.dsp.title(),
                     (Workspace::Plant, _) => match self.plant.tool() {
                         plant::PlantTool::Protections => "Impianti · protezioni e selettività",
@@ -2823,6 +2862,7 @@ impl App {
             let dsp = self.workspace == Workspace::Dsp;
             let plc = self.workspace == Workspace::Plc;
             let hint = match (power, self.power.tool()) {
+                _ if self.workspace == Workspace::Industry => Some(self.industry.tool().hint()),
                 _ if plc => Some(
                     "Tieni premuti i pulsanti a sinistra · clic su un contatto o una bobina per \
                      modificarlo · rotella per ingrandire, tasto destro per tutto il programma",
