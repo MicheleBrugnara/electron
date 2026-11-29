@@ -198,8 +198,8 @@ mod tests {
             assert!(s.i_n.abs() < 1e-9);
             assert!(s.v_shift.abs() < 1e-9);
             let i = 400.0 / 3f64.sqrt() / 50.0;
-            for k in 0..3 {
-                assert!(close(s.i_line[k].abs(), i, 1e-9));
+            for il in &s.i_line {
+                assert!(close(il.abs(), i, 1e-9));
             }
             // P = √3·V·I·cos φ.
             assert!(close(s.total.re, 3f64.sqrt() * 400.0 * i * 0.6, 1e-9));
