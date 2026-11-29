@@ -749,6 +749,7 @@ dependencies = [
 name = "electron-doc"
 version = "0.1.0"
 dependencies = [
+ "electron-core",
  "miniz_oxide 0.8.9",
  "pdf-writer",
  "subsetter",

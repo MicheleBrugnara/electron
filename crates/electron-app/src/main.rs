@@ -100,6 +100,8 @@ pub enum Workspace {
 pub enum Overlay {
     Welcome,
     Shortcuts,
+    /// Esportazione dello schema in PDF con il cartiglio.
+    Sheet,
 }
 
 /// Lo strumento attivo nell'editor.
@@ -309,6 +311,12 @@ pub enum Message {
     /// "Esporta" su un grafico: chiede dove salvarlo.
     ExportChart(export::ChartJob),
     ChartExportedTo(export::ChartJob, Option<PathBuf>),
+    /// I campi della finestra "Esporta in PDF".
+    Sheet(export::dialog::SheetMsg),
+    /// Apre la finestra "Esporta in PDF".
+    OpenSheetDialog,
+    ExportSheetPdf,
+    SheetPdfTo(Option<PathBuf>),
     ExportedTo(ExportKind, Option<PathBuf>),
     LoadExample(usize),
     InsertTemplate(usize),
@@ -785,25 +793,7 @@ impl App {
 
     /// Quanti collegamenti arrivano in ogni punto (terminali, estremi e tratti dei fili).
     pub fn connection_counts(&self) -> BTreeMap<GridPoint, usize> {
-        let mut counts: BTreeMap<GridPoint, usize> = BTreeMap::new();
-        for c in &self.schematic.components {
-            for p in c.pins() {
-                *counts.entry(p).or_default() += 1;
-            }
-        }
-        for w in &self.schematic.wires {
-            *counts.entry(w.a).or_default() += 1;
-            *counts.entry(w.b).or_default() += 1;
-        }
-        let points: Vec<GridPoint> = counts.keys().copied().collect();
-        for w in &self.schematic.wires {
-            for &p in &points {
-                if p != w.a && p != w.b && w.contains(p) {
-                    *counts.entry(p).or_default() += 2;
-                }
-            }
-        }
-        counts
+        self.schematic.connection_counts()
     }
 
     /// La corrente che entra dal primo terminale di un componente (per un diodo, quella
@@ -1716,6 +1706,55 @@ impl App {
                 self.status = Some(export::save_chart(&job, &path, &self.theme()));
             }
             Message::ChartExportedTo(_, None) => {}
+            Message::Sheet(m) => export::dialog::update(&mut self.schematic.title_block, m),
+            Message::OpenSheetDialog => {
+                let tb = &mut self.schematic.title_block;
+                if tb.date.is_empty() {
+                    tb.date = export::dialog::today();
+                }
+                if tb.title.is_empty() {
+                    if let Some(stem) = self.file.as_ref().and_then(|p| p.file_stem()) {
+                        tb.title = stem.to_string_lossy().into_owned();
+                    }
+                }
+                self.overlay = Some(Overlay::Sheet);
+            }
+            Message::ExportSheetPdf => {
+                let name = self
+                    .file
+                    .as_ref()
+                    .and_then(|p| p.file_stem())
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "schema".into());
+                return Task::perform(
+                    async move {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("Documento PDF", &["pdf"])
+                            .set_file_name(format!("{name}.pdf"))
+                            .save_file()
+                            .await
+                            .map(|h| h.path().to_path_buf())
+                    },
+                    Message::SheetPdfTo,
+                );
+            }
+            Message::SheetPdfTo(Some(mut path)) => {
+                if path.extension().is_none() {
+                    path.set_extension("pdf");
+                }
+                self.status = Some(
+                    match export::schematic::pdf(&self.schematic)
+                        .and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string()))
+                    {
+                        Ok(()) => {
+                            self.overlay = None;
+                            format!("Schema in PDF salvato in {}", path.display())
+                        }
+                        Err(e) => e,
+                    },
+                );
+            }
+            Message::SheetPdfTo(None) => {}
             Message::Export(kind) => {
                 let stem = self
                     .file
@@ -1938,6 +1977,13 @@ impl App {
         let overlay = match self.overlay {
             Some(Overlay::Welcome) => Some(help::welcome(self.prefs.welcome)),
             Some(Overlay::Shortcuts) => Some(help::shortcuts()),
+            Some(Overlay::Sheet) => Some(help::modal(
+                export::dialog::view(
+                    &self.schematic.title_block,
+                    export::schematic::sheet_count(&self.schematic),
+                ),
+                Message::ShowOverlay(None),
+            )),
             None => self.view_dialog(),
         };
         match overlay {
@@ -2001,7 +2047,7 @@ impl App {
                 iced::widget::stack![main, help::welcome(self.prefs.welcome)].into()
             }
             Some(Overlay::Shortcuts) => iced::widget::stack![main, help::shortcuts()].into(),
-            None => main,
+            _ => main,
         }
     }
 
@@ -2108,6 +2154,14 @@ impl App {
                 None,
                 Some("Esporta l'elenco dei componenti da comprare (CSV)."),
                 Some(Message::Export(ExportKind::Bom)),
+                false,
+            ),
+            tb(
+                G::Sheet,
+                "Esporta in PDF",
+                None,
+                Some("Lo schema su foglio A4/A3 con cornice e cartiglio."),
+                Some(Message::OpenSheetDialog),
                 false,
             ),
             tb(

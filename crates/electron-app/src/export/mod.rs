@@ -1,5 +1,7 @@
 //! Esportazione dei grafici e degli schemi in PNG, SVG e PDF.
 
+pub mod dialog;
+pub mod schematic;
 mod surface;
 
 pub use surface::{Recorder, Surface};

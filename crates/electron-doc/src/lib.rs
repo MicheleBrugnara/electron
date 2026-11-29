@@ -9,6 +9,7 @@
 pub mod font;
 pub mod pdf;
 pub mod png;
+pub mod sheet;
 pub mod svg;
 
 /// Un punto, nelle unità del disegno.
@@ -442,6 +443,65 @@ impl Drawing {
         self.stroke(Path::line(a, b), stroke);
     }
 
+    /// Il rettangolo che contiene tutti gli elementi (punti di controllo compresi, testi con
+    /// la loro larghezza), nelle coordinate del disegno; `None` se è vuoto.
+    pub fn bounds(&self) -> Option<Rect> {
+        fn walk(items: &[Item], t: Transform, acc: &mut Option<(Point, Point)>) {
+            fn grow(acc: &mut Option<(Point, Point)>, p: Point, pad: f32) {
+                let (lo, hi) = acc.get_or_insert((p, p));
+                lo.x = lo.x.min(p.x - pad);
+                lo.y = lo.y.min(p.y - pad);
+                hi.x = hi.x.max(p.x + pad);
+                hi.y = hi.y.max(p.y + pad);
+            }
+            for item in items {
+                match item {
+                    Item::Fill { path, .. } | Item::Stroke { path, .. } => {
+                        let pad = match item {
+                            Item::Stroke { stroke, .. } => stroke.width / 2.0,
+                            _ => 0.0,
+                        };
+                        for s in &path.segments {
+                            match *s {
+                                Segment::MoveTo(a) | Segment::LineTo(a) => {
+                                    grow(acc, t.apply(a), pad)
+                                }
+                                Segment::QuadTo(c, a) => {
+                                    grow(acc, t.apply(c), pad);
+                                    grow(acc, t.apply(a), pad);
+                                }
+                                Segment::CubicTo(c1, c2, a) => {
+                                    grow(acc, t.apply(c1), pad);
+                                    grow(acc, t.apply(c2), pad);
+                                    grow(acc, t.apply(a), pad);
+                                }
+                                Segment::Close => {}
+                            }
+                        }
+                    }
+                    Item::Text(text) => {
+                        let (asc, desc) = font::metrics(text.weight);
+                        for line in font::layout(text) {
+                            let top = Point::new(line.origin.x, line.origin.y - asc * text.size);
+                            let bottom = Point::new(
+                                line.origin.x + line.width,
+                                line.origin.y + desc * text.size,
+                            );
+                            grow(acc, t.apply(top), 0.0);
+                            grow(acc, t.apply(bottom), 0.0);
+                        }
+                    }
+                    Item::Group {
+                        transform, items, ..
+                    } => walk(items, t.then(*transform), acc),
+                }
+            }
+        }
+        let mut acc = None;
+        walk(&self.items, Transform::IDENTITY, &mut acc);
+        acc.map(|(lo, hi)| Rect::new(lo.x, lo.y, hi.x - lo.x, hi.y - lo.y))
+    }
+
     /// Inserisce un altro disegno nel rettangolo `into`, scalato in modo uniforme per starci
     /// dentro e centrato; il contenuto è ritagliato sui bordi dell'altro disegno.
     pub fn place(&mut self, other: Drawing, into: Rect) {
@@ -462,6 +522,22 @@ impl Drawing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ingombro_di_forme_trasformate() {
+        let mut d = Drawing::new(10.0, 10.0);
+        d.fill_rect(Rect::new(-5.0, 2.0, 3.0, 4.0), Color::BLACK);
+        d.items.push(Item::Group {
+            transform: Transform::translate(100.0, 0.0),
+            clip: None,
+            items: vec![Item::Fill {
+                path: Path::rect(Rect::new(0.0, 0.0, 1.0, 1.0)),
+                color: Color::BLACK,
+                even_odd: false,
+            }],
+        });
+        assert_eq!(d.bounds(), Some(Rect::new(-5.0, 0.0, 106.0, 6.0)));
+    }
 
     #[test]
     fn composizione_delle_trasformazioni() {
