@@ -4,6 +4,7 @@ description = "Impianti industriali e fotovoltaici di ElectrON: stringhe FV, cab
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]
