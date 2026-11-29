@@ -712,6 +712,7 @@ name = "electron-app"
 version = "0.1.0"
 dependencies = [
  "electron-core",
+ "electron-dsp",
  "electron-install",
  "electron-learn",
  "electron-power",
@@ -728,6 +729,13 @@ dependencies = [
  "ron",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "electron-dsp"
+version = "0.1.0"
+dependencies = [
+ "electron-rf",
 ]
 
 [[package]]

@@ -80,6 +80,18 @@ Applicazione desktop in Rust per macOS e Windows.
   CEI 64-8 (le celle in rosso non passano) e "Dimensiona" sceglie sezione e protezione;
   esempi di un appartamento, di una villetta con pompa di calore e ricarica auto e di
   un'officina con motori.
+- **Segnali** (pulsante "Segnali" in alto), elaborazione numerica dei segnali:
+  - **filtri**: progetto di FIR (finestre fisse, Kaiser, Parks-McClellan equiripple) e
+    IIR (Butterworth, Chebyshev I e II, ellittici, con prewarping e trasformazione
+    bilineare) da una specifica in hertz: banda, transizione, ondulazione e
+    attenuazione; ordine minimo automatico o a mano; modulo con la maschera della
+    specifica, fase, ritardo di gruppo, piano z e risposta all'impulso; confronto
+    dell'ordine tra i metodi; codice C per microcontrollore (FIR in float o Q15, IIR in
+    sezioni biquad) da copiare o salvare;
+  - **piano Z**: poli e zeri da trascinare, |H(z)| colorato sul piano, regione di
+    convergenza, risposta in frequenza e all'impulso dal vivo, H(z) ed equazione alle
+    differenze;
+  - schede di teoria sui filtri digitali e sulla trasformata Z.
 - **Componenti reali** dal catalogo, con i parametri dei datasheet:
   - diodi 1N4148, 1N4007, 1N5408, 1N5819, SS34, LED;
   - Zener BZX55C3V3, 1N4733A, 1N4742A;
@@ -121,6 +133,7 @@ Applicazione desktop in Rust per macOS e Windows.
 | `electron-sim` | Motore MNA: DC con Newton-Raphson, transitorio con trapezi ed Eulero; modelli di diodo e Zener, BJT (Ebers-Moll) e Darlington, MOSFET (livello 1), op-amp, regolatori, uscite digitali, driver di gate |
 | `electron-power` | Elettrotecnica e impianti: monofase, trifase, rifasamento, trasformatore, motori, protezioni, cavi |
 | `electron-install` | Schemi degli impianti: quadro, circuiti, verifiche, disegno unifilare a fogli |
+| `electron-dsp` | Segnali: finestre, FIR (finestre, Parks-McClellan), IIR (prototipi analogici e bilineare), biquad, codice C |
 | `electron-learn` | Schede di teoria in Markdown |
 | `electron-app` | Interfaccia grafica con Iced (eseguibile `electron`) |
 
