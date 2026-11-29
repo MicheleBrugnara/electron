@@ -104,9 +104,12 @@ pub fn view<'a>(tb: &TitleBlock, sheets: usize) -> Element<'a, Message> {
             text("Esporta in PDF")
                 .size(theme::TEXT_LG)
                 .font(theme::SANS_SEMIBOLD),
-            text("Schema su foglio con cornice e cartiglio. I dati si salvano con lo schema.")
-                .size(theme::TEXT_SM)
-                .style(theme::text_secondary),
+            text(
+                "Lo schema su fogli con cornice e cartiglio, oppure la documentazione completa \
+                 (dati, schema, distinta materiali e grafici delle analisi eseguite)."
+            )
+            .size(theme::TEXT_SM)
+            .style(theme::text_secondary),
         ]
         .spacing(2),
         space::horizontal(),
@@ -146,6 +149,12 @@ pub fn view<'a>(tb: &TitleBlock, sheets: usize) -> Element<'a, Message> {
             input("Revisione", &tb.revision, "A", Field::Revision),
         ]
         .spacing(10),
+        input(
+            "Note per la documentazione",
+            &tb.notes,
+            "A cosa serve il circuito, scelte di progetto, cose da verificare…",
+            Field::Notes
+        ),
     ]
     .spacing(10);
 
@@ -197,6 +206,13 @@ pub fn view<'a>(tb: &TitleBlock, sheets: usize) -> Element<'a, Message> {
             .padding([6, 14])
             .style(theme::secondary)
             .on_press(Message::ShowOverlay(None)),
+        widgets::labeled_button(
+            Glyph::Book,
+            "Documentazione…",
+            Tone::Normal,
+            (sheets > 0).then_some(Message::ExportDocsPdf),
+            theme::secondary
+        ),
         widgets::labeled_button(
             Glyph::Sheet,
             "Esporta schema…",

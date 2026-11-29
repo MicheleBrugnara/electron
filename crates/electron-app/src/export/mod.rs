@@ -1,6 +1,7 @@
 //! Esportazione dei grafici e degli schemi in PNG, SVG e PDF.
 
 pub mod dialog;
+pub mod report;
 pub mod schematic;
 mod surface;
 

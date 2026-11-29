@@ -9,6 +9,7 @@
 pub mod font;
 pub mod pdf;
 pub mod png;
+pub mod report;
 pub mod sheet;
 pub mod svg;
 

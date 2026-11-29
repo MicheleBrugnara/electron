@@ -112,6 +112,37 @@ fn cell(d: &mut Drawing, r: Rect, label: &str, value: &str, size: f32, weight: W
     );
 }
 
+/// Un foglio completo: cornice, cartiglio e contenuto già impaginato (in mm).
+pub fn page(
+    content: Vec<crate::Item>,
+    tb: &TitleBlock,
+    paper: Paper,
+    orientation: Orientation,
+    sheet: usize,
+    sheets: usize,
+) -> Drawing {
+    let mut d = blank(paper, orientation);
+    frame(&mut d, tb, paper, orientation, sheet, sheets);
+    d.items.extend(content);
+    d
+}
+
+/// Cornice interna e cartiglio di un foglio, senza disegnarli.
+pub fn layout(paper: Paper, orientation: Orientation) -> Layout {
+    let (w, h) = size(paper, orientation);
+    let inner = Rect::new(
+        MARGIN_LEFT + ZONE_BAND,
+        MARGIN + ZONE_BAND,
+        w - MARGIN_LEFT - MARGIN - 2.0 * ZONE_BAND,
+        h - 2.0 * MARGIN - 2.0 * ZONE_BAND,
+    );
+    let tw = TITLE_W.min(inner.width);
+    Layout {
+        inner,
+        title: Rect::new(inner.right() - tw, inner.bottom() - TITLE_H, tw, TITLE_H),
+    }
+}
+
 /// Disegna cornice, zone di riferimento, segni di centraggio e cartiglio. `sheet` parte da 1.
 pub fn frame(
     d: &mut Drawing,
@@ -225,16 +256,13 @@ pub fn frame(
     );
 
     // Cartiglio.
-    let title = Rect::new(
-        inner.right() - TITLE_W,
-        inner.bottom() - TITLE_H,
-        TITLE_W,
-        TITLE_H,
-    );
+    let title = layout(paper, orientation).title;
+    // Su un A4 verticale il cartiglio occupa tutta la larghezza: le colonne si stringono.
+    let u = title.width / TITLE_W;
     d.fill_rect(title, Color::WHITE);
     let (x, y) = (title.x, title.y);
     let row = 10.0;
-    let left = 60.0;
+    let left = 60.0 * u;
     // Colonna di sinistra: ente, disegnato, controllato, data.
     let fields = [
         ("Ente / azienda", tb.company.as_str()),
@@ -254,7 +282,7 @@ pub fn frame(
     }
     // Titolo e sottotitolo.
     let rx = x + left;
-    let rw = TITLE_W - left;
+    let rw = title.width - left;
     text(
         d,
         "Titolo",
@@ -304,7 +332,7 @@ pub fn frame(
     );
     cell(
         d,
-        Rect::new(rx, y2, 70.0, row),
+        Rect::new(rx, y2, 70.0 * u, row),
         "N. disegno",
         &tb.drawing_number,
         3.6,
@@ -312,7 +340,7 @@ pub fn frame(
     );
     cell(
         d,
-        Rect::new(rx + 70.0, y2, 18.0, row),
+        Rect::new(rx + 70.0 * u, y2, 18.0 * u, row),
         "Rev.",
         &tb.revision,
         3.6,
@@ -320,7 +348,7 @@ pub fn frame(
     );
     cell(
         d,
-        Rect::new(rx + 88.0, y2, rw - 88.0, row),
+        Rect::new(rx + 88.0 * u, y2, rw - 88.0 * u, row),
         "Formato",
         &fmt,
         3.2,
@@ -329,7 +357,7 @@ pub fn frame(
     let y3 = y + 3.0 * row;
     cell(
         d,
-        Rect::new(rx, y3, 70.0, row),
+        Rect::new(rx, y3, 70.0 * u, row),
         "Programma",
         "ElectrON",
         3.2,
@@ -337,7 +365,7 @@ pub fn frame(
     );
     cell(
         d,
-        Rect::new(rx + 70.0, y3, rw - 70.0, row),
+        Rect::new(rx + 70.0 * u, y3, rw - 70.0 * u, row),
         "Foglio",
         &format!("{sheet} di {}", sheets.max(sheet)),
         3.6,
@@ -366,7 +394,7 @@ pub fn frame(
         Point::new(title.right(), y3),
         thin.clone(),
     );
-    for (cx, y0, y1) in [(rx + 70.0, y2, title.bottom()), (rx + 88.0, y2, y3)] {
+    for (cx, y0, y1) in [(rx + 70.0 * u, y2, title.bottom()), (rx + 88.0 * u, y2, y3)] {
         d.line(Point::new(cx, y0), Point::new(cx, y1), thin.clone());
     }
 
@@ -392,6 +420,14 @@ mod tests {
         let area = l.drawing_area();
         assert!(area.bottom() < l.title.y);
         assert!(area.width > 350.0);
+        assert_eq!(layout(Paper::A3, Orientation::Landscape), l);
+    }
+
+    #[test]
+    fn a4_verticale_cartiglio_largo_quanto_la_cornice() {
+        let l = layout(Paper::A4, Orientation::Portrait);
+        assert_eq!(l.title.width, l.inner.width);
+        assert!(l.title.width < TITLE_W);
     }
 
     #[test]
