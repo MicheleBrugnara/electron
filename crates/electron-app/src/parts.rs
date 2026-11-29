@@ -74,6 +74,32 @@ impl PartKind {
         }
     }
 
+    /// Una riga di descrizione per la tavolozza.
+    pub fn subtitle(self) -> String {
+        let catalog_part = |list: Vec<catalog::Part>, i: usize| list[i].description.to_string();
+        match self {
+            PartKind::Resistor => "1 kΩ · valori E12".into(),
+            PartKind::Capacitor => "1 µF · ceramico o elettrolitico".into(),
+            PartKind::Inductor => "10 mH".into(),
+            PartKind::VoltageDc => "Alimentatore o batteria, 5 V".into(),
+            PartKind::VoltageSine => "5 V di picco, 50 Hz".into(),
+            PartKind::VoltageSquare => "0–5 V, 1 kHz".into(),
+            PartKind::VoltageTriangle => "±5 V, 1 kHz".into(),
+            PartKind::CurrentDc => "1 mA costante".into(),
+            PartKind::Ground => "Riferimento a 0 V".into(),
+            PartKind::Diode(i) => catalog_part(catalog::diodes(), i),
+            PartKind::Bjt(i) => catalog_part(catalog::bjts(), i),
+            PartKind::Mosfet(i) => catalog_part(catalog::mosfets(), i),
+            PartKind::OpAmp(i) => catalog_part(catalog::opamps(), i),
+            PartKind::Regulator(i) => catalog_part(catalog::regulators(), i),
+            PartKind::Logic(i) => catalog_part(catalog::logic_outputs(), i),
+            PartKind::Driver(i) => catalog_part(catalog::gate_drivers(), i),
+            PartKind::Gate(i) => catalog_part(catalog::logic_gates(), i),
+            PartKind::FlipFlop(i) => catalog_part(catalog::flip_flops(), i),
+            PartKind::Timer(i) => catalog_part(catalog::timers(), i),
+        }
+    }
+
     /// Componente con valori di partenza tipici (valori standard E12).
     pub fn create(self) -> ComponentKind {
         match self {

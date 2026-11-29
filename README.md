@@ -3,9 +3,15 @@
 Simulatore di circuiti elettronici per imparare, ripassare e progettare con componenti reali.
 Applicazione desktop in Rust per macOS e Windows.
 
-![Diagramma di Bode di un amplificatore invertente con LM358](docs/schermata-bode.png)
+![ElectrON: amplificatore invertente con LM358, oscilloscopio e proprietà dell'op-amp](docs/schermata.png)
 
 ## Cosa fa oggi
+
+- **Interfaccia curata**: tema scuro e chiaro (pulsante in alto a destra), caratteri Inter e
+  JetBrains Mono inclusi nell'app, icone disegnate a tratto con suggerimenti e scorciatoie,
+  tavolozza con anteprima del simbolo, descrizione e **ricerca** (Ctrl/Cmd+F), barra di
+  stato con l'aiuto contestuale dello strumento attivo, finestra di benvenuto con i primi
+  passi e l'elenco delle scorciatoie (F1).
 
 - **Editor dello schema** su griglia: componenti, fili, rotazione, trascinamento (i fili
   collegati seguono il componente), zoom, **annulla e ripeti** (Cmd/Ctrl+Z,
@@ -110,4 +116,7 @@ Per creare l'app per Mac in locale: `./scripts/bundle-macos.sh`.
 | Esc | Chiude la finestrella, annulla il filo in corso o la selezione, torna a Seleziona |
 | Tasto destro + trascina | Sposta la vista |
 | Rotella | Zoom |
-| Ctrl/Cmd + S, Ctrl/Cmd + O | Salva, Apri |
+| Ctrl/Cmd + S, Ctrl/Cmd + O, Ctrl/Cmd + N | Salva, Apri, Nuovo |
+| Ctrl/Cmd + F | Cerca un componente (Invio prende il primo trovato) |
+| I | Correnti animate sì/no |
+| F1 o ? | Elenco delle scorciatoie |
