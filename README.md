@@ -79,7 +79,10 @@ Applicazione desktop in Rust per macOS e Windows.
   di ogni linea; le fasi sono bilanciate da sole, ogni circuito è verificato con la
   CEI 64-8 (le celle in rosso non passano) e "Dimensiona" sceglie sezione e protezione;
   esempi di un appartamento, di una villetta con pompa di calore e ricarica auto e di
-  un'officina con motori.
+  un'officina con motori; oltre all'unifilare ci sono lo schema multifilare (ogni
+  conduttore, dalle sbarre alla morsettiera X1 numerata) e il fronte quadro con i moduli
+  DIN e il centralino più piccolo con almeno il 20 % di riserva; tutti i fogli si
+  esportano in un PDF con la cornice, le zone di riferimento e il cartiglio compilato.
 - **Segnali** (pulsante "Segnali" in alto), elaborazione numerica dei segnali:
   - **filtri**: progetto di FIR (finestre fisse, Kaiser, Parks-McClellan equiripple) e
     IIR (Butterworth, Chebyshev I e II, ellittici, con prewarping e trasformazione
@@ -138,7 +141,7 @@ Applicazione desktop in Rust per macOS e Windows.
 | `electron-core` | Modello del circuito, schema, netlist, catalogo, unità, file |
 | `electron-sim` | Motore MNA: DC con Newton-Raphson, transitorio con trapezi ed Eulero; modelli di diodo e Zener, BJT (Ebers-Moll) e Darlington, MOSFET (livello 1), op-amp, regolatori, uscite digitali, driver di gate |
 | `electron-power` | Elettrotecnica e impianti: monofase, trifase, rifasamento, trasformatore, motori, protezioni, cavi |
-| `electron-install` | Schemi degli impianti: quadro, circuiti, verifiche, disegno unifilare a fogli |
+| `electron-install` | Schemi degli impianti: quadro, circuiti, verifiche, unifilare, multifilare e fronte quadro a fogli, PDF |
 | `electron-dsp` | Segnali: finestre, FIR (finestre, Parks-McClellan), IIR (prototipi analogici e bilineare), biquad, codice C, FFT (anche Bluestein), spettro, STFT, generatore di segnali |
 | `electron-learn` | Schede di teoria in Markdown |
 | `electron-app` | Interfaccia grafica con Iced (eseguibile `electron`) |
