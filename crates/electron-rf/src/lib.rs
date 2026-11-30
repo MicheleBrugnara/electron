@@ -11,10 +11,12 @@
 //! - [`matching`]: le reti di adattamento a L calcolate in modo esatto, con i valori reali
 //!   più vicini delle serie di componenti in commercio;
 //! - [`twoport`]: parametri S e di rumore di un transistor: stabilità, guadagni, cerchi;
-//! - [`touchstone`]: lettura dei file .s1p e .s2p dei costruttori.
+//! - [`touchstone`]: lettura dei file .s1p e .s2p dei costruttori;
+//! - [`equivalent`]: il circuito RLC equivalente di un'impedanza attorno a una frequenza.
 
 pub mod antenna;
 mod complex;
+pub mod equivalent;
 pub mod matching;
 pub mod network;
 pub mod smith;

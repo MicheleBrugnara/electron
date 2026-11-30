@@ -13,6 +13,7 @@ use electron_rf::network::{Load, Network};
 use electron_rf::twoport::{db, Noise, SParams, TwoPortData};
 use electron_rf::{smith, touchstone, Complex};
 
+use super::circuit;
 use super::smith_chart::{complex_si, Marker, OverlayCircle, SmithChart};
 use super::{positive, thin};
 use crate::{icons, plot, theme, widgets, Message};
@@ -419,27 +420,9 @@ impl LnaState {
 
     /// La rete a L che fa vedere `g` al transistor partendo da 50 Ω.
     fn view_network(&self, title: &'static str, g: Complex, f: f64) -> Element<'_, Message> {
-        let z0 = 50.0;
-        let z = smith::impedance(g, z0);
-        // Una rete che porta Z* a 50 Ω, guardata dall'altra parte, mostra Z.
-        let sols: Vec<LMatch> = matching::l_match(z.conj(), z0, f);
-        // La soluzione che con i valori di commercio si avvicina di più; a pari merito la
-        // passa-basso, che attenua anche le armoniche.
-        let base = Network {
-            load: Load { r: z.re, x: -z.im },
-            elements: Vec::new(),
-            z0,
-            f0: f,
-        };
-        let score = |s: &LMatch| {
-            let g = matching::achieved_gamma(&base, &matching::to_standard(&s.elements));
-            g + if s.character() == "passa-basso" {
-                0.0
-            } else {
-                0.01
-            }
-        };
-        let best = sols.iter().min_by(|a, b| score(a).total_cmp(&score(b)));
+        let z = smith::impedance(g, 50.0);
+        let best = best_match(g, f);
+        let best = best.as_ref();
         let mut c = column![
             text(title).size(theme::TEXT_SM).font(theme::SANS_MEDIUM),
             text(format!("deve mostrare {}", complex_si(z, "Ω")))
@@ -686,7 +669,8 @@ impl LnaState {
                 _ => "Stabile su tutte le frequenze".into(),
             };
         }
-        column![
+        let diagram = self.design().map(|d| amplifier_diagram(&d, &self.name));
+        let mut col = column![
             container(toolbar).padding([8, 12]),
             container(crate::export::chart(
                 chart,
@@ -701,17 +685,32 @@ impl LnaState {
                 left: 12.0
             })
             .height(Length::Fill),
-            widgets::hrule(),
-            container(crate::export::chart(
-                fchart,
-                "lna-guadagno",
-                Length::Fill,
-                190
-            ))
-            .padding([8, 12])
-            .style(theme::panel),
-        ]
-        .into()
+        ];
+        if let Some(dg) = diagram {
+            col = col.push(widgets::hrule());
+            col = col.push(
+                container(crate::export::chart(
+                    dg,
+                    "lna-schema",
+                    Length::Fill,
+                    circuit::HEIGHT,
+                ))
+                .padding([6, 12])
+                .style(theme::panel),
+            );
+        }
+        col.push(widgets::hrule())
+            .push(
+                container(crate::export::chart(
+                    fchart,
+                    "lna-guadagno",
+                    Length::Fill,
+                    190,
+                ))
+                .padding([8, 12])
+                .style(theme::panel),
+            )
+            .into()
     }
 
     pub fn view_results(&self) -> Element<'_, Message> {
@@ -888,6 +887,91 @@ impl LnaState {
 }
 
 /// Livelli dei cerchi di guadagno: sotto il massimo (o l'MSG), a passi di 1 dB.
+/// La rete a L che, con 50 Ω da una parte, fa vedere Γ = `g` dall'altra. Gli elementi
+/// sono in ordine dal lato del transistor verso i 50 Ω.
+///
+/// Tra le soluzioni si sceglie quella che con i valori di commercio si avvicina di più; a
+/// pari merito la passa-basso, che attenua anche le armoniche.
+fn best_match(g: Complex, f: f64) -> Option<LMatch> {
+    let z0 = 50.0;
+    let z = smith::impedance(g, z0);
+    // Una rete che porta Z* a 50 Ω, guardata dall'altra parte, mostra Z.
+    let sols: Vec<LMatch> = matching::l_match(z.conj(), z0, f);
+    let base = Network {
+        load: Load { r: z.re, x: -z.im },
+        elements: Vec::new(),
+        z0,
+        f0: f,
+    };
+    let score = |s: &LMatch| {
+        let g = matching::achieved_gamma(&base, &matching::to_standard(&s.elements));
+        g + if s.character() == "passa-basso" {
+            0.0
+        } else {
+            0.01
+        }
+    };
+    sols.into_iter()
+        .min_by(|a, b| score(a).total_cmp(&score(b)))
+}
+
+/// Lo schema dell'amplificatore: antenna, rete d'ingresso, transistor, rete d'uscita e
+/// carico, con i valori di commercio e Γs, ΓL ai morsetti del transistor.
+fn amplifier_diagram(d: &Design, name: &str) -> circuit::Diagram {
+    let mut names = circuit::Names::default();
+    let mut parts = Vec::new();
+    let mut notes = vec![None];
+    let input = best_match(d.gs, d.f);
+    let output = best_match(d.gl, d.f);
+    // Ingresso: dall'antenna al transistor, cioè al contrario dell'elenco.
+    if let Some(m) = &input {
+        let std = matching::to_standard(&m.elements);
+        for (st, e) in std.iter().zip(&m.elements).rev() {
+            parts.push(circuit::part(st, &mut names, Some(e.value)));
+            notes.push(None);
+        }
+    }
+    notes.pop();
+    notes.push(circuit::Note::left(format!("Γs {}", circuit::polar(d.gs))));
+    let gt = d.s.transducer_gain(d.gs, d.gl);
+    let mut amp = circuit::Label::new("Q1", format!("GT {:.1} dB", db(gt)).replace('.', ","));
+    if let Some(n) = d.noise {
+        amp = amp.with_extra(format!("NF {:.2} dB", n.figure_db(d.gs)).replace('.', ","));
+    }
+    parts.push(circuit::Part::Amplifier(amp));
+    notes.push(circuit::Note::right(format!("ΓL {}", circuit::polar(d.gl))));
+    if let Some(m) = &output {
+        let std = matching::to_standard(&m.elements);
+        for (st, e) in std.iter().zip(&m.elements) {
+            parts.push(circuit::part(st, &mut names, Some(e.value)));
+            notes.push(None);
+        }
+    }
+    let short: String = name.chars().take(38).collect();
+    circuit::Diagram {
+        title: format!("Schema dell'LNA a {}", format_si(d.f, "Hz")),
+        source: ("antenna".into(), "50 Ω".into()),
+        parts,
+        load: circuit::Termination {
+            title: "carico 50 Ω".into(),
+            parallel: false,
+            items: vec![(
+                circuit::Sym::R,
+                super::smith_chart::LOAD_COLOR,
+                circuit::Label::new("RL", "50 Ω"),
+            )],
+        },
+        notes,
+        side: vec![
+            format!("Q1: {short}"),
+            "Valori di commercio (0402), sotto quelli ideali.".into(),
+            "Non disegnate: polarizzazione con l'induttanza".into(),
+            "di blocco e condensatori di disaccoppiamento.".into(),
+        ],
+        compact: false,
+    }
+}
+
 fn gain_levels(s: &SParams) -> Vec<f64> {
     let top = db(s.max_gain().0).floor();
     (1..=4)

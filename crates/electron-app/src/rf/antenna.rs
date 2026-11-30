@@ -12,6 +12,9 @@ use electron_core::units::format_si;
 use electron_rf::antenna::{self, Patch, C0};
 use electron_rf::{smith, touchstone, Complex};
 
+use electron_rf::equivalent::{self, Topology};
+
+use super::circuit;
 use super::smith_chart::complex_si;
 use super::{field, number, positive, thin};
 use crate::export::Surface;
@@ -217,6 +220,53 @@ impl AntennaState {
             }
             Model::Patch(p) => Some(p.directivity()),
             Model::File(..) => None,
+        }
+    }
+
+    /// Lo schema equivalente: il trasmettitore a 50 Ω collegato all'antenna, disegnata
+    /// come il circuito RLC che ha la stessa impedenza attorno a `f0`.
+    fn diagram(m: &Model, f0: f64) -> circuit::Diagram {
+        let z = Self::impedance(m, f0);
+        let fit = equivalent::fit(|f| Self::impedance(m, f), f0)
+            .unwrap_or_else(|| equivalent::simple(z, f0));
+        let what = match m {
+            Model::Wire {
+                monopole: false, ..
+            } => "dipolo",
+            Model::Wire { monopole: true, .. } => "monopolo",
+            Model::Patch(_) => "patch",
+            Model::File(..) => "antenna misurata",
+        };
+        let r_name = match m {
+            Model::Wire { .. } => "Rrad",
+            _ => "R",
+        };
+        let title = match fit.topology {
+            Topology::Series => format!("{what} (RLC serie)"),
+            Topology::Parallel => format!("{what} (RLC parallelo)"),
+            Topology::Simple => format!("{what} a {}", format_si(f0, "Hz")),
+        };
+        let g = smith::gamma(z, 50.0).abs();
+        let mut side = Vec::new();
+        match circuit::rlc_summary(&fit) {
+            Some(s) => side.push(s),
+            None => side.push("Nessuna risonanza vicina: R e X valgono solo qui.".into()),
+        }
+        side.push(match m {
+            Model::Wire { .. } => "Rrad: la potenza che «consuma» è quella irradiata.".to_string(),
+            Model::Patch(_) => "R: la radiazione vista dal punto d'alimentazione.".into(),
+            Model::File(..) => "R: potenza irradiata più le perdite dell'antenna.".into(),
+        });
+        side.push(format!("Verso 50 Ω: {}", circuit::match_summary(g)));
+        side.push("«Porta sulla carta di Smith» per adattarla.".into());
+        circuit::Diagram {
+            title: format!("Circuito equivalente attorno a {}", format_si(f0, "Hz")),
+            source: ("trasmettitore".into(), "50 Ω".into()),
+            parts: Vec::new(),
+            load: circuit::rlc(&fit, &title, [r_name, "La", "Ca"]),
+            notes: vec![circuit::Note::right(format!("Za {}", complex_si(z, "Ω")))],
+            side,
+            compact: false,
         }
     }
 
@@ -601,7 +651,7 @@ impl AntennaState {
             });
             chart.header = "Rispetto a 50 Ω, senza rete di adattamento".into();
         }
-        column![
+        let mut col = column![
             container(toolbar).padding([8, 12]),
             container(crate::export::chart(
                 pattern,
@@ -616,17 +666,32 @@ impl AntennaState {
                 left: 12.0
             })
             .height(Length::Fill),
-            widgets::hrule(),
-            container(crate::export::chart(
-                chart,
-                "antenna-adattamento",
-                Length::Fill,
-                190
-            ))
-            .padding([8, 12])
-            .style(theme::panel),
-        ]
-        .into()
+        ];
+        if let Some(m) = &model {
+            col = col.push(widgets::hrule());
+            col = col.push(
+                container(crate::export::chart(
+                    Self::diagram(m, f0),
+                    "antenna-circuito-equivalente",
+                    Length::Fill,
+                    circuit::HEIGHT,
+                ))
+                .padding([6, 12])
+                .style(theme::panel),
+            );
+        }
+        col.push(widgets::hrule())
+            .push(
+                container(crate::export::chart(
+                    chart,
+                    "antenna-adattamento",
+                    Length::Fill,
+                    190,
+                ))
+                .padding([8, 12])
+                .style(theme::panel),
+            )
+            .into()
     }
 
     pub fn view_results(&self) -> Element<'_, Message> {

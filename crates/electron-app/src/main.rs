@@ -669,6 +669,21 @@ impl App {
             {
                 let _ = app.rf.update(rf::Msg::Use(n, true));
             }
+            // ELECTRON_RF_RETE=linee: una rete con linea e stub, per vederne lo schema.
+            if std::env::var("ELECTRON_RF_RETE").as_deref() == Ok("linee") {
+                for (i, (k, v)) in [
+                    (rf::RfKind::Line, "40"),
+                    (rf::RfKind::ShortStub, "35"),
+                    (rf::RfKind::OpenStub, "20"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let _ = app.rf.update(rf::Msg::AddKind(rf::KindChoice(k)));
+                    let _ = app.rf.update(rf::Msg::Add);
+                    let _ = app.rf.update(rf::Msg::Value(i, v.into()));
+                }
+            }
         }
         // ELECTRON_AREA=monofase|trifase apre l'elettrotecnica; ELECTRON_RIFASA=1 collega i
         // condensatori, ELECTRON_TRIFASE_ESEMPIO=n sceglie un esempio trifase.
