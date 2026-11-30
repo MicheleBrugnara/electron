@@ -4,11 +4,13 @@
 //! viste dei pannelli.
 
 mod antenna;
+mod circuit;
 mod lna;
 mod smith_chart;
 mod spectrum;
 
 pub use antenna::{Kind as AntennaKind, Msg as AntennaMsg};
+pub use electron_rf::network::Kind as RfKind;
 pub use lna::{Msg as LnaMsg, Plane};
 pub use spectrum::{Msg as SpectrumMsg, SCENARIOS};
 
@@ -730,6 +732,13 @@ impl RfState {
             ]
             .align_y(Alignment::Center)]
             .spacing(3);
+            if !s.elements.is_empty() {
+                items = items.push(
+                    iced::widget::canvas(mini_diagram(&s.elements, &std_els, base.z0))
+                        .width(Length::Fill)
+                        .height(circuit::COMPACT_HEIGHT),
+                );
+            }
             if s.elements.is_empty() {
                 items = items.push(
                     text("Il carico è già adattato.")
@@ -880,7 +889,7 @@ impl RfState {
                 smith::vswr(worst)
             );
         }
-        column![
+        let mut col = column![
             container(toolbar).padding([8, 12]),
             container(crate::export::chart(
                 chart,
@@ -895,17 +904,32 @@ impl RfState {
                 left: 12.0
             })
             .height(Length::Fill),
-            widgets::hrule(),
-            container(crate::export::chart(
-                rl,
-                "perdita-di-ritorno",
-                Length::Fill,
-                190
-            ))
-            .padding([8, 12])
-            .style(theme::panel),
-        ]
-        .into()
+        ];
+        if let Some(n) = &net {
+            col = col.push(widgets::hrule());
+            col = col.push(
+                container(crate::export::chart(
+                    network_diagram(n),
+                    "schema-rete-di-adattamento",
+                    Length::Fill,
+                    circuit::HEIGHT,
+                ))
+                .padding([6, 12])
+                .style(theme::panel),
+            );
+        }
+        col.push(widgets::hrule())
+            .push(
+                container(crate::export::chart(
+                    rl,
+                    "perdita-di-ritorno",
+                    Length::Fill,
+                    190,
+                ))
+                .padding([8, 12])
+                .style(theme::panel),
+            )
+            .into()
     }
 
     /// Il pannello dei risultati, a destra.
@@ -1039,6 +1063,69 @@ impl RfState {
                 .style(theme::card),
         );
         thin(scrollable(col)).into()
+    }
+}
+
+/// Lo schema della rete che si sta progettando: generatore, elementi e carico R + jX, con
+/// l'impedenza vista a ogni nodo.
+fn network_diagram(n: &Network) -> circuit::Diagram {
+    // Le sigle seguono l'elenco a sinistra (dal carico), il disegno va dal generatore.
+    let mut names = circuit::Names::default();
+    let mut parts: Vec<circuit::Part> = n
+        .elements
+        .iter()
+        .map(|e| circuit::part(e, &mut names, None))
+        .collect();
+    parts.reverse();
+    let zs = n.impedances(n.f0);
+    let g = smith::gamma(*zs.last().expect("c'è il carico"), n.z0).abs();
+    let load = zs[0];
+    let mut side = vec![
+        "Ogni impedenza sui nodi è un punto della carta:".to_string(),
+        "quello che si raggiunge dopo l'elemento a destra.".to_string(),
+        format!("All'ingresso {}", circuit::match_summary(g)),
+    ];
+    side.push(format!(
+        "Carico {} = RL con {} a {}",
+        complex_si(load, "Ω"),
+        if load.im >= 0.0 { "LL" } else { "CL" },
+        format_si(n.f0, "Hz")
+    ));
+    if n.elements.is_empty() {
+        side.push("Aggiungi elementi o usa una rete a L proposta.".into());
+    }
+    circuit::Diagram {
+        title: format!("Schema equivalente a {}", format_si(n.f0, "Hz")),
+        source: ("generatore".into(), format_si(n.z0, "Ω")),
+        parts,
+        load: circuit::load_rx(load, n.f0, "carico"),
+        notes: circuit::node_notes(&zs),
+        side,
+        compact: false,
+    }
+}
+
+/// Lo schema piccolo di una rete a L proposta, con i valori di commercio.
+fn mini_diagram(ideal: &[RfElement], standard: &[RfElement], z0: f64) -> circuit::Diagram {
+    let mut names = circuit::Names::default();
+    let mut parts: Vec<circuit::Part> = standard
+        .iter()
+        .zip(ideal)
+        .map(|(st, e)| circuit::part(st, &mut names, Some(e.value)))
+        .collect();
+    parts.reverse();
+    circuit::Diagram {
+        title: String::new(),
+        source: (String::new(), format_si(z0, "Ω")),
+        parts,
+        load: circuit::Termination {
+            title: "ZL".into(),
+            parallel: false,
+            items: Vec::new(),
+        },
+        notes: Vec::new(),
+        side: Vec::new(),
+        compact: true,
     }
 }
 
