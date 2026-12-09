@@ -1624,7 +1624,7 @@ mod tests {
         let mut s = scenarios()[2].specs.clone();
         s.cable_db = 1.0;
         let sx = parts::find("SX1262").unwrap();
-        let ant = parts::find("Stilo λ/4 868 MHz con SMA").unwrap();
+        let ant = parts::find("ANT-868-CW-HW-SMA").unwrap();
         let mut c = Chain {
             tx_radio: sx,
             tx_fem: None,
