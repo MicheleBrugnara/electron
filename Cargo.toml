@@ -20,6 +20,7 @@ electron-plc = { path = "crates/electron-plc" }
 electron-doc = { path = "crates/electron-doc" }
 electron-dsp = { path = "crates/electron-dsp" }
 electron-industry = { path = "crates/electron-industry" }
+electron-guide = { path = "crates/electron-guide" }
 serde = { version = "1", features = ["derive"] }
 ron = "0.12"
 thiserror = "2"

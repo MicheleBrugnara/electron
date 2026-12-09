@@ -6,6 +6,7 @@ mod editor;
 mod examples;
 mod export;
 mod flow;
+mod guide;
 mod help;
 mod history;
 mod icons;
@@ -102,6 +103,8 @@ pub enum Workspace {
     Plc,
     /// Impianti industriali e fotovoltaici con i progetti tipo.
     Industry,
+    /// Le procedure guidate: dalle specifiche al sistema.
+    Guide,
 }
 
 /// Le finestre sovrapposte dell'aiuto.
@@ -369,6 +372,7 @@ pub enum Message {
     Power(power::Msg),
     Plant(plant::Msg),
     Industry(industry::Msg),
+    Guide(guide::Msg),
     Install(install::Msg),
     Plc(plc::Msg),
     Dsp(dsp::Msg),
@@ -443,6 +447,7 @@ pub struct App {
     power: power::PowerState,
     plant: plant::PlantState,
     industry: industry::IndustryState,
+    guide: guide::GuideState,
     install: install::InstallState,
     plc: plc::PlcState,
     dsp: dsp::DspState,
@@ -559,6 +564,7 @@ impl App {
             power: power::PowerState::default(),
             plant: plant::PlantState::default(),
             industry: industry::IndustryState::default(),
+            guide: guide::GuideState::default(),
             install: install::InstallState::default(),
             plc: plc::PlcState::default(),
             dsp: dsp::DspState::default(),
@@ -688,6 +694,22 @@ impl App {
         // ELECTRON_AREA=monofase|trifase apre l'elettrotecnica; ELECTRON_RIFASA=1 collega i
         // condensatori, ELECTRON_TRIFASE_ESEMPIO=n sceglie un esempio trifase.
         let area = std::env::var("ELECTRON_AREA").unwrap_or_default();
+        // ELECTRON_AREA=progetta apre le procedure guidate; ELECTRON_PROGETTA_ESEMPIO=n
+        // l'esempio, ELECTRON_PASSO=n il passo (da 0).
+        if area == "progetta" {
+            app.workspace = Workspace::Guide;
+            app.overlay = None;
+            let n = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok());
+            if let Some(e) = n("ELECTRON_PROGETTA_ESEMPIO") {
+                app.guide.update(guide::scenario(e));
+            }
+            if let Some(p) = n("ELECTRON_PASSO") {
+                app.guide.update(guide::step(p));
+            }
+            if std::env::var("ELECTRON_PROGETTA_VISTA").as_deref() == Ok("shannon") {
+                app.guide.update(guide::shannon());
+            }
+        }
         if area == "trasformatore" || area == "motori" {
             app.workspace = Workspace::Power;
             app.overlay = None;
@@ -1273,6 +1295,7 @@ impl App {
         match self.workspace {
             Workspace::Schema => None,
             Workspace::Dsp => Some(self.dsp.sheet()),
+            Workspace::Guide => Some(self.guide.sheet()),
             w => area_sheets(w).first().copied(),
         }
     }
@@ -1565,6 +1588,13 @@ impl App {
             Message::Power(m) => self.power.update(m),
             Message::Plant(m) => self.plant.update(m),
             Message::Industry(m) => return self.industry.update(m),
+            Message::Guide(m) => {
+                let before = self.guide.sheet();
+                self.guide.update(m);
+                if self.panel == Panel::Theory && self.guide.sheet() != before {
+                    self.set_sheet(self.guide.sheet());
+                }
+            }
             Message::Install(m) => return self.install.update(m),
             Message::Plc(m) => return self.plc.update(m),
             Message::Dsp(m) => {
@@ -2233,6 +2263,12 @@ impl App {
                 self.dsp.view_center(),
                 self.dsp.view_results(),
             )
+        } else if self.workspace == Workspace::Guide {
+            (
+                self.guide.view_left(),
+                self.guide.view_center(),
+                self.guide.view_results(),
+            )
         } else if self.workspace == Workspace::Industry {
             (
                 self.industry.view_left(),
@@ -2329,6 +2365,7 @@ impl App {
                 tab("Segnali", icons::Glyph::Wave, Workspace::Dsp),
                 tab("PLC", icons::Glyph::Ladder, Workspace::Plc),
                 tab("Industria e FV", icons::Glyph::Solar, Workspace::Industry),
+                tab("Progetta", icons::Glyph::Sparkle, Workspace::Guide),
             ]
             .spacing(2),
         )
@@ -2542,6 +2579,7 @@ impl App {
                     (Workspace::Install, _) => "Schemi · quadro e schema unifilare",
                     (Workspace::Plc, _) => "PLC · linguaggio a contatti e simulazione",
                     (Workspace::Industry, _) => self.industry.tool().title(),
+                    (Workspace::Guide, _) => self.guide.title(),
                     (Workspace::Dsp, _) => self.dsp.title(),
                     (Workspace::Plant, _) => match self.plant.tool() {
                         plant::PlantTool::Protections => "Impianti · protezioni e selettività",
@@ -2917,6 +2955,7 @@ impl App {
             let plc = self.workspace == Workspace::Plc;
             let hint = match (power, self.power.tool()) {
                 _ if self.workspace == Workspace::Industry => Some(self.industry.tool().hint()),
+                _ if self.workspace == Workspace::Guide => Some(self.guide.hint()),
                 _ if plc => Some(
                     "Tieni premuti i pulsanti a sinistra · clic su un contatto o una bobina per \
                      modificarlo · rotella per ingrandire, tasto destro per tutto il programma",
@@ -4180,6 +4219,7 @@ fn area_sheets(w: Workspace) -> &'static [&'static str] {
         Workspace::Plc => &["plc"],
         Workspace::Industry => &["industria-fv", "impianti"],
         Workspace::Dsp => dsp::SHEETS,
+        Workspace::Guide => guide::SHEETS,
     }
 }
 
