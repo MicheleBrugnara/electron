@@ -334,7 +334,7 @@ pub fn scenarios() -> Vec<Scenario> {
             sp.rate_needed = 100e6;
             sp.antennas = AntennaPref::Directional;
             sp.availability = 0.999;
-            sp.vdd = 5.0;
+            sp.vdd = 24.0;
             sp.cable_db = 0.5;
             sp.min_distance = 4000.0;
         }),
