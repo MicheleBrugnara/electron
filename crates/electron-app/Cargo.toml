@@ -23,5 +23,7 @@ electron-doc.workspace = true
 electron-dsp.workspace = true
 electron-industry.workspace = true
 electron-guide.workspace = true
-iced = { version = "0.14", features = ["canvas", "markdown", "tokio"] }
+iced = { version = "0.14", features = ["canvas", "image", "markdown", "tokio"] }
+ureq = "3"
+tokio = { version = "1", features = ["rt"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
