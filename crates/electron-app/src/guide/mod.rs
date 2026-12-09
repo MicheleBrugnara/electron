@@ -5,7 +5,8 @@
 //! [`wizard`]; i calcoli nel crate `electron-guide`.
 
 pub mod drawings;
-mod wireless;
+mod map;
+pub mod wireless;
 mod wizard;
 
 use iced::widget::{column, container, pick_list};
@@ -70,9 +71,9 @@ pub fn cloud_at_limit() -> Msg {
     Msg::Wireless(wireless::Msg::CloudAtLimit(true))
 }
 
-/// Per le schermate: il profilo del terreno (`true`) o le curve d'attenuazione.
-pub fn profile_view(on: bool) -> Msg {
-    Msg::Wireless(wireless::Msg::ProfileView(on))
+/// Per le schermate: mappa, profilo del terreno o curve d'attenuazione al passo Canale.
+pub fn chan_view(v: wireless::ChanView) -> Msg {
+    Msg::Wireless(wireless::Msg::ChanView(v))
 }
 
 /// Per le schermate: un profilo GPX o KML letto dal disco.

@@ -722,7 +722,14 @@ impl App {
                     let _ = app.guide.update(guide::cloud_at_limit());
                 }
                 Ok("attenuazione") => {
-                    let _ = app.guide.update(guide::profile_view(false));
+                    let _ = app
+                        .guide
+                        .update(guide::chan_view(guide::wireless::ChanView::Loss));
+                }
+                Ok("mappa") => {
+                    let _ = app
+                        .guide
+                        .update(guide::chan_view(guide::wireless::ChanView::Map));
                 }
                 _ => {}
             }

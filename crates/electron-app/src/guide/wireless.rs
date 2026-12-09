@@ -21,6 +21,7 @@ use electron_rf::propagation::{self, Model};
 use super::drawings::{
     Band, Block, BlockDiagram, Constellation, Curve, Dot, Levels, Plot, Rule, Sketch, Step, Symbol,
 };
+use super::map::{MapMsg, MapState, MapView};
 use super::wizard;
 use crate::power::{card, kv, num, title};
 use crate::rf::{number, thin};
@@ -215,6 +216,19 @@ impl std::fmt::Display for PickC {
     }
 }
 
+/// Che cosa mostra il centro al passo del canale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChanView {
+    Map,
+    Profile,
+    Loss,
+}
+
+/// Un messaggio della mappa, per il modulo della mappa.
+pub fn map_msg(msg: MapMsg) -> Message {
+    m(Msg::Map(msg))
+}
+
 /// Che cosa mostra il grafico della modulazione.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModView {
@@ -243,7 +257,8 @@ pub enum Msg {
     ImportProfile,
     ProfileLoaded(Result<(String, String), String>),
     ClearProfile,
-    ProfileView(bool),
+    ChanView(ChanView),
+    Map(MapMsg),
     /// La nuvola della costellazione al limite richiesto (`true`) o con il collegamento.
     CloudAtLimit(bool),
 }
@@ -257,7 +272,8 @@ pub struct WirelessState {
     design: Option<Design>,
     view: ModView,
     /// Al passo del canale: il profilo del terreno invece delle curve d'attenuazione.
-    profile_view: bool,
+    chan_view: ChanView,
+    map: MapState,
     /// L'ultimo errore nel leggere un profilo.
     profile_error: Option<String>,
     cloud_at_limit: bool,
@@ -273,7 +289,8 @@ impl Default for WirelessState {
             buf: HashMap::new(),
             design: None,
             view: ModView::Ber,
-            profile_view: false,
+            chan_view: ChanView::Loss,
+            map: MapState::default(),
             profile_error: None,
             cloud_at_limit: false,
         };
@@ -309,7 +326,11 @@ impl WirelessState {
         let all = scenarios();
         self.scenario = n % all.len();
         self.specs = all[self.scenario].specs.clone();
-        self.profile_view = self.terrain();
+        self.chan_view = if self.terrain() {
+            ChanView::Profile
+        } else {
+            ChanView::Loss
+        };
         self.profile_error = None;
         self.picks.clear();
         self.fill();
@@ -398,7 +419,9 @@ impl WirelessState {
                     self.specs.set_profile(p);
                     self.specs.env = Environment::LineOfSight;
                     self.specs.walls = 0;
-                    self.profile_view = true;
+                    if self.chan_view != ChanView::Map {
+                        self.chan_view = ChanView::Profile;
+                    }
                     self.profile_error = None;
                     self.fill();
                 }
@@ -409,9 +432,27 @@ impl WirelessState {
                 self.specs.profile = None;
                 self.fill();
             }
-            Msg::ProfileView(v) => {
-                self.profile_view = v;
+            Msg::ChanView(v) => {
+                self.chan_view = v;
+                if v == ChanView::Map {
+                    return self.map.request_tiles();
+                }
                 return Task::none();
+            }
+            Msg::Map(mm) => {
+                let (task, prof) = self.map.update(mm);
+                match prof {
+                    Some(p) => {
+                        self.specs.set_profile(p);
+                        self.specs.env = Environment::LineOfSight;
+                        self.specs.walls = 0;
+                        self.profile_error = None;
+                        self.fill();
+                    }
+                    None => return task,
+                }
+                self.recompute();
+                return task;
             }
             Msg::CloudAtLimit(v) => {
                 self.cloud_at_limit = v;
@@ -739,19 +780,48 @@ impl WirelessState {
                      un percorso) e importala in GPX o KML con le quote."
                         .into(),
                 }));
+            col = col.push(space::vertical().height(4));
+            col = col.push(widgets::section("Al centro"));
+            let tab = |label: &'static str, v: ChanView| -> Element<'static, Message> {
+                button(text(label).size(theme::TEXT_SM).font(theme::SANS_MEDIUM))
+                    .width(Length::Fill)
+                    .padding([5, 8])
+                    .style(theme::tab(self.chan_view == v))
+                    .on_press(m(Msg::ChanView(v)))
+                    .into()
+            };
+            let mut tabs = vec![tab("Mappa", ChanView::Map)];
             if self.terrain() {
-                let tab = |label: &'static str, v: bool| -> Element<'static, Message> {
+                tabs.push(tab("Profilo", ChanView::Profile));
+            }
+            tabs.push(tab("Attenuazione", ChanView::Loss));
+            col = col.push(crate::rf::segmented(tabs));
+            if self.chan_view == ChanView::Map {
+                let mp = &self.map;
+                let pick = |label: &'static str, b: bool| -> Element<'static, Message> {
                     button(text(label).size(theme::TEXT_SM).font(theme::SANS_MEDIUM))
                         .width(Length::Fill)
                         .padding([5, 8])
-                        .style(theme::tab(self.profile_view == v))
-                        .on_press(m(Msg::ProfileView(v)))
+                        .style(theme::tab(mp.placing_b == b))
+                        .on_press(m(Msg::Map(MapMsg::Placing(b))))
                         .into()
                 };
                 col = col.push(crate::rf::segmented(vec![
-                    tab("Profilo", true),
-                    tab("Attenuazione", false),
+                    pick("Il clic posa A", false),
+                    pick("Il clic posa B", true),
                 ]));
+                let ll = |p: Option<(f64, f64)>| match p {
+                    Some((la, lo)) => format!("{:.5}° N, {:.5}° E", la, lo),
+                    None => "—".into(),
+                };
+                col = col.push(kv("A", ll(mp.a)));
+                col = col.push(kv("B", ll(mp.b)));
+                col = col.push(Self::hint(
+                    "Posa A e B con un clic: le quote del terreno lungo la retta si scaricano \
+                     da sole (modello Copernicus a 90 m), e la mappa mostra azimut e tilt di \
+                     ogni antenna. Servono la connessione a Internet e un po' di pazienza al \
+                     primo caricamento.",
+                ));
             }
         }
         if s.env.indoor() {
@@ -1414,14 +1484,49 @@ impl WirelessState {
                         if s.profile.is_some() {
                             format!("{} dB", num(pc.diffraction_db, 1))
                         } else {
-                            "serve il profilo".into()
+                            "—".into()
                         }
                     ),
                 ]
                 .spacing(6),
             ));
         }
-        let chart = if self.profile_view && self.terrain() && s.env.outdoor() {
+        if self.chan_view == ChanView::Map && s.env.outdoor() {
+            // Azimut e tilt solo se il profilo è quello dei due punti sulla mappa.
+            let same =
+                |x: (f64, f64), y: (f64, f64)| (x.0 - y.0).abs() < 1e-6 && (x.1 - y.1).abs() < 1e-6;
+            let ok = match (
+                s.profile.as_ref().and_then(|p| p.ends),
+                self.map.a,
+                self.map.b,
+            ) {
+                (Some([pa, pb]), Some(a), Some(b)) => same(pa, a) && same(pb, b),
+                _ => false,
+            };
+            let view = MapView {
+                st: &self.map,
+                azimuth: d.path.azimuth.filter(|_| ok),
+                tilt: ok.then_some((d.path.tilt_a, d.path.tilt_b)),
+            };
+            return column![
+                container(
+                    iced::widget::canvas(view)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                )
+                .padding([0, 12])
+                .height(Length::Fill),
+                cards.padding(iced::Padding {
+                    top: 0.0,
+                    right: 12.0,
+                    bottom: 12.0,
+                    left: 12.0
+                }),
+            ]
+            .spacing(12)
+            .into();
+        }
+        let chart = if self.chan_view == ChanView::Profile && self.terrain() && s.env.outdoor() {
             crate::export::chart(
                 self.profile_plot(d),
                 "profilo-percorso",

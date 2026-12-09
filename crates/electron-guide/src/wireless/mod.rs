@@ -1333,6 +1333,28 @@ fn checks(d: &Design, analog: bool) -> Vec<Check> {
                     .to_string()
             }),
         );
+        if let Some((az_a, az_b)) = d.path.azimuth {
+            v.push(
+                Check::new(
+                    1,
+                    "Orientamento delle antenne",
+                    format!(
+                        "A verso {}° ({}), B verso {}° ({})",
+                        num(az_a, 1),
+                        terrain::compass(az_a),
+                        num(az_b, 1),
+                        terrain::compass(az_b)
+                    ),
+                    "rispetto al nord geografico",
+                    "rotta sul grande cerchio",
+                    Status::Ok,
+                )
+                .note(
+                    "Con la bussola correggi la declinazione magnetica del posto (in Italia \
+                     qualche grado verso est): il nord magnetico non è quello geografico.",
+                ),
+            );
+        }
     } else if s.env == Environment::LineOfSight && s.distance >= 50.0 {
         let r1 = propagation::fresnel_radius(s.f, s.distance / 2.0, s.distance / 2.0);
         let need = 0.6 * r1 + propagation::earth_bulge(s.distance);
