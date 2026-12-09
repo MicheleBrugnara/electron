@@ -6,10 +6,11 @@ use std::collections::HashMap;
 use iced::widget::{
     button, column, container, pick_list, row, scrollable, space, text, Column, Row,
 };
-use iced::{Alignment, Color, Element, Length};
+use iced::{Alignment, Color, Element, Length, Task};
 
 use electron_guide::wireless::parts::{self, Kind, Part, PARTS};
-use electron_guide::wireless::standards::{Modulation, STANDARDS};
+use electron_guide::wireless::standards::{self, Modulation, STANDARDS};
+use electron_guide::wireless::terrain;
 use electron_guide::wireless::{
     self, scenarios, AntennaPref, Design, Environment, Pick, Slot, Specs, STEPS,
 };
@@ -18,7 +19,7 @@ use electron_rf::modulation::{self, Analog, Digital};
 use electron_rf::propagation::{self, Model};
 
 use super::drawings::{
-    Band, Block, BlockDiagram, Curve, Dot, Levels, Plot, Rule, Sketch, Step, Symbol,
+    Band, Block, BlockDiagram, Constellation, Curve, Dot, Levels, Plot, Rule, Sketch, Step, Symbol,
 };
 use super::wizard;
 use crate::power::{card, kv, num, title};
@@ -39,10 +40,26 @@ pub enum Field {
     Cable,
     Payload,
     SnrOut,
+    AltA,
+    AltB,
+    SymRate,
+    Battery,
+    Temp,
+    Duty,
+    Hours,
+    Extra,
 }
 
 impl Field {
-    const ALL: [Field; 11] = [
+    const ALL: [Field; 19] = [
+        Field::AltA,
+        Field::AltB,
+        Field::SymRate,
+        Field::Battery,
+        Field::Temp,
+        Field::Duty,
+        Field::Hours,
+        Field::Extra,
         Field::Freq,
         Field::Distance,
         Field::MinDistance,
@@ -69,6 +86,13 @@ impl Field {
             Field::Cable => (0.0, 30.0, false),
             Field::Payload => (1.0, 255.0, true),
             Field::SnrOut => (0.0, 70.0, false),
+            Field::AltA | Field::AltB => (-430.0, 8850.0, false),
+            Field::SymRate => (10.0, 1e10, false),
+            Field::Battery => (0.0, 1e6, false),
+            Field::Temp => (-40.0, 60.0, false),
+            Field::Duty => (0.0, 100.0, false),
+            Field::Hours => (0.1, 1e5, false),
+            Field::Extra => (0.0, 1e4, false),
         }
     }
 
@@ -85,6 +109,14 @@ impl Field {
             Field::Cable => s.cable_db,
             Field::Payload => s.payload as f64,
             Field::SnrOut => s.snr_out_db,
+            Field::AltA => s.alt_a,
+            Field::AltB => s.alt_b,
+            Field::SymRate => s.sym_rate,
+            Field::Battery => s.battery_wh,
+            Field::Temp => s.temp_c,
+            Field::Duty => s.duty_tx * 100.0,
+            Field::Hours => s.hours_needed,
+            Field::Extra => s.extra_w,
         }
     }
 
@@ -101,13 +133,29 @@ impl Field {
             Field::Cable => s.cable_db = v,
             Field::Payload => s.payload = v as u32,
             Field::SnrOut => s.snr_out_db = v,
+            Field::AltA => {
+                s.alt_a = v;
+                s.profile = None;
+            }
+            Field::AltB => {
+                s.alt_b = v;
+                s.profile = None;
+            }
+            Field::SymRate => s.sym_rate = v,
+            Field::Battery => s.battery_wh = v,
+            Field::Temp => s.temp_c = v,
+            Field::Duty => s.duty_tx = v / 100.0,
+            Field::Hours => s.hours_needed = v,
+            Field::Extra => s.extra_w = v,
         }
     }
 
     /// Il valore come si scrive nel campo.
     fn show(&self, v: f64) -> String {
         match self {
-            Field::Freq | Field::Rate | Field::Distance | Field::MinDistance => crate::rf::field(v),
+            Field::Freq | Field::Rate | Field::Distance | Field::MinDistance | Field::SymRate => {
+                crate::rf::field(v)
+            }
             _ => crate::power::plain(v),
         }
     }
@@ -141,6 +189,11 @@ choice!(AvailC, f64, |a: f64| format!(
     }
 ));
 choice!(BerC, f64, |b: f64| format!("BER {}", wireless::sci(b)));
+choice!(WidthC, u32, |w: u32| format!("canale da {w} MHz"));
+choice!(McsC, (u32, &'static str), |m: (u32, &'static str)| m
+    .1
+    .to_string());
+choice!(CodeC, f64, |r: f64| standards::code_name(r).to_string());
 
 /// Un modo dello standard nel menu.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -167,6 +220,7 @@ impl std::fmt::Display for PickC {
 pub enum ModView {
     Ber,
     Shannon,
+    Constellation,
 }
 
 #[derive(Debug, Clone)]
@@ -183,6 +237,13 @@ pub enum Msg {
     Pick(Slot, PickC),
     AllAuto,
     View(ModView),
+    Width(WidthC),
+    Mcs(McsC),
+    Code(CodeC),
+    ImportProfile,
+    ProfileLoaded(Result<(String, String), String>),
+    ClearProfile,
+    ProfileView(bool),
 }
 
 pub struct WirelessState {
@@ -193,6 +254,10 @@ pub struct WirelessState {
     buf: HashMap<Field, String>,
     design: Option<Design>,
     view: ModView,
+    /// Al passo del canale: il profilo del terreno invece delle curve d'attenuazione.
+    profile_view: bool,
+    /// L'ultimo errore nel leggere un profilo.
+    profile_error: Option<String>,
 }
 
 impl Default for WirelessState {
@@ -205,6 +270,8 @@ impl Default for WirelessState {
             buf: HashMap::new(),
             design: None,
             view: ModView::Ber,
+            profile_view: false,
+            profile_error: None,
         };
         s.load(0);
         s
@@ -238,9 +305,16 @@ impl WirelessState {
         let all = scenarios();
         self.scenario = n % all.len();
         self.specs = all[self.scenario].specs.clone();
+        self.profile_view = self.terrain();
+        self.profile_error = None;
         self.picks.clear();
         self.fill();
         self.recompute();
+    }
+
+    /// Se il percorso ha un dislivello o un profilo: allora conta il terreno.
+    fn terrain(&self) -> bool {
+        self.specs.profile.is_some() || (self.specs.alt_a - self.specs.alt_b).abs() > 1.0
     }
 
     fn fill(&mut self) {
@@ -266,15 +340,74 @@ impl WirelessState {
             wireless::propose(&self.specs, &fixed).map(|c| wireless::evaluate(&self.specs, &c));
     }
 
-    pub fn update(&mut self, msg: Msg) {
+    pub fn update(&mut self, msg: Msg) -> Task<Message> {
         match msg {
             Msg::Step(i) => {
                 self.step = i.min(STEPS.len() - 1);
-                return;
+                return Task::none();
             }
             Msg::Scenario(c) => {
                 self.load(c.0);
-                return;
+                return Task::none();
+            }
+            Msg::Width(w) => {
+                let (_, mcs) = standards::wifi_parts(self.specs.mode().id).unwrap_or((20, 0));
+                let st = self.specs.standard();
+                // La stessa MCS con la nuova larghezza, o la più alta che c'è.
+                let pick = (0..=mcs)
+                    .rev()
+                    .find_map(|k| {
+                        let id = standards::wifi_id(st.id, w.0, k);
+                        st.modes.iter().position(|m| m.id == id)
+                    })
+                    .unwrap_or(self.specs.mode);
+                self.specs.mode = pick;
+            }
+            Msg::Mcs(c) => {
+                let (w, _) = standards::wifi_parts(self.specs.mode().id).unwrap_or((20, 0));
+                let st = self.specs.standard();
+                let id = standards::wifi_id(st.id, w, c.0 .0);
+                if let Some(i) = st.modes.iter().position(|m| m.id == id) {
+                    self.specs.mode = i;
+                }
+            }
+            Msg::Code(c) => self.specs.code_rate = c.0,
+            Msg::ImportProfile => {
+                return Task::perform(
+                    async {
+                        // Annullato: un errore vuoto, che non si mostra.
+                        let h = rfd::AsyncFileDialog::new()
+                            .add_filter("Traccia GPX o KML", &["gpx", "kml"])
+                            .pick_file()
+                            .await
+                            .ok_or_else(String::new)?;
+                        let name = h.file_name();
+                        String::from_utf8(h.read().await)
+                            .map(|t| (name, t))
+                            .map_err(|_| "Il file non è di testo.".to_string())
+                    },
+                    |r| m(Msg::ProfileLoaded(r)),
+                );
+            }
+            Msg::ProfileLoaded(r) => match r.and_then(|(name, t)| terrain::parse(&name, &t)) {
+                Ok(p) => {
+                    self.specs.set_profile(p);
+                    self.specs.env = Environment::LineOfSight;
+                    self.specs.walls = 0;
+                    self.profile_view = true;
+                    self.profile_error = None;
+                    self.fill();
+                }
+                Err(e) if e.is_empty() => return Task::none(),
+                Err(e) => self.profile_error = Some(e),
+            },
+            Msg::ClearProfile => {
+                self.specs.profile = None;
+                self.fill();
+            }
+            Msg::ProfileView(v) => {
+                self.profile_view = v;
+                return Task::none();
             }
             Msg::Standard(c) => {
                 self.specs.set_standard(c.0);
@@ -310,14 +443,42 @@ impl WirelessState {
             }
             Msg::Pick(slot, p) => {
                 self.picks.insert(slot, p.0);
+                // Radio e antenna integrate vanno insieme: scegliendo l'una si fissa
+                // l'altra, e una parte separata libera il posto accanto.
+                let (other, extra) = match slot {
+                    Slot::TxRadio => (Some(Slot::TxAnt), [Slot::TxFem, Slot::TxFilter]),
+                    Slot::TxAnt => (Some(Slot::TxRadio), [Slot::TxFem, Slot::TxFilter]),
+                    Slot::RxRadio => (Some(Slot::RxAnt), [Slot::RxLna, Slot::RxFilter]),
+                    Slot::RxAnt => (Some(Slot::RxRadio), [Slot::RxLna, Slot::RxFilter]),
+                    _ => (None, [slot, slot]),
+                };
+                if let (Some(o), Pick::Part(i)) = (other, p.0) {
+                    let pair = part(i).pair;
+                    if !pair.is_empty() {
+                        if let Some(j) = parts::find(pair) {
+                            self.picks.insert(o, Pick::Part(j));
+                        }
+                        for e in extra {
+                            self.picks.insert(e, Pick::None);
+                        }
+                    } else if let Some(Pick::Part(j)) = self.picks.get(&o).copied() {
+                        if part(j).integrated() {
+                            self.picks.remove(&o);
+                            for e in extra {
+                                self.picks.remove(&e);
+                            }
+                        }
+                    }
+                }
             }
             Msg::AllAuto => self.picks.clear(),
             Msg::View(v) => {
                 self.view = v;
-                return;
+                return Task::none();
             }
         }
         self.recompute();
+        Task::none()
     }
 
     fn statuses(&self) -> Vec<Status> {
@@ -387,15 +548,65 @@ impl WirelessState {
     }
 
     fn mode_picker(&self) -> Element<'_, Message> {
-        let st = self.specs.standard();
+        let s = &self.specs;
+        let st = s.standard();
+        let md = s.mode();
+        // Wi-Fi: larghezza di canale e MCS si scelgono separatamente.
+        if let (true, Some((w, mcs))) = (s.wifi(), standards::wifi_parts(md.id)) {
+            let mut widths: Vec<WidthC> = Vec::new();
+            let mut list: Vec<McsC> = Vec::new();
+            for m in st.modes {
+                if let Some((mw, mm)) = standards::wifi_parts(m.id) {
+                    if !widths.contains(&WidthC(mw)) {
+                        widths.push(WidthC(mw));
+                    }
+                    if mw == w {
+                        let name = m.name.split_once(" · ").map(|x| x.1).unwrap_or(m.name);
+                        list.push(McsC((mm, name)));
+                    }
+                }
+            }
+            let sel = list.iter().copied().find(|c| c.0 .0 == mcs);
+            return column![
+                Self::picker(widths, Some(WidthC(w)), |c| m(Msg::Width(c))),
+                Self::picker(list, sel, |c| m(Msg::Mcs(c))),
+            ]
+            .spacing(theme::SPACE_SM)
+            .into();
+        }
         let modes: Vec<ModeC> = st
             .modes
             .iter()
             .enumerate()
             .map(|(i, md)| ModeC(i, md.name))
             .collect();
-        let sel = modes.get(self.specs.mode).copied();
-        Self::picker(modes, sel, |c| m(Msg::Mode(c)))
+        let sel = modes.get(s.mode).copied();
+        let pick = Self::picker(modes, sel, |c| m(Msg::Mode(c)));
+        // Personalizzato digitale: velocità di simbolo e codice a scelta.
+        if st.id == "custom" && !md.modulation.is_analog() {
+            let codes: Vec<CodeC> = standards::CODE_RATES.iter().map(|c| CodeC(c.0)).collect();
+            let csel = codes
+                .iter()
+                .copied()
+                .find(|c| (c.0 - s.code_rate).abs() < 1e-9);
+            let coded = md.coding_gain_db > 0.0 || s.code_rate >= 0.999;
+            let mut col = column![
+                pick,
+                self.field("Velocità di simbolo", Field::SymRate, "Bd"),
+            ]
+            .spacing(theme::SPACE_SM);
+            if coded {
+                col = col.push(Self::picker(codes, csel, |c| m(Msg::Code(c))));
+            }
+            col = col.push(Self::hint(format!(
+                "{} · {} · banda di rumore {}",
+                md.modulation.label(),
+                rate(md.rate),
+                freq(md.bandwidth)
+            )));
+            return col.into();
+        }
+        pick
     }
 
     fn quality_picker(&self) -> Element<'_, Message> {
@@ -477,9 +688,64 @@ impl WirelessState {
             num(s.env.shadow_db(), 0),
             s.env.fading().label()
         )));
-        col = col.push(self.field("Distanza", Field::Distance, "m"));
-        col = col.push(self.field("Altezza antenna A", Field::Ht, "m"));
-        col = col.push(self.field("Altezza antenna B", Field::Hr, "m"));
+        col = col.push(self.field("Distanza in pianta", Field::Distance, "m"));
+        col = col.push(self.field("Altezza antenna A sul suolo", Field::Ht, "m"));
+        col = col.push(self.field("Altezza antenna B sul suolo", Field::Hr, "m"));
+        if s.env.outdoor() {
+            col = col.push(space::vertical().height(4));
+            col = col.push(widgets::section("Terreno"));
+            col = col.push(self.field("Quota del suolo in A", Field::AltA, "m s.l.m."));
+            col = col.push(self.field("Quota del suolo in B", Field::AltB, "m s.l.m."));
+            let mut buttons = row![
+                button(text("Importa profilo GPX/KML…").size(theme::TEXT_SM))
+                    .padding([5, 10])
+                    .style(theme::ghost)
+                    .on_press(m(Msg::ImportProfile))
+            ]
+            .spacing(6);
+            if s.profile.is_some() {
+                buttons = buttons.push(
+                    button(text("Togli").size(theme::TEXT_SM))
+                        .padding([5, 10])
+                        .style(theme::ghost)
+                        .on_press(m(Msg::ClearProfile)),
+                );
+            }
+            col = col.push(buttons);
+            col =
+                col.push(Self::hint(match (&s.profile, &self.profile_error) {
+                    (_, Some(e)) => e.clone(),
+                    (Some(p), None) => {
+                        format!(
+                    "{}: {} punti, {} in pianta, da {} m a {} m. Disegna la traccia in linea \
+                     retta da A a B.",
+                    if p.name.is_empty() { "Profilo" } else { &p.name },
+                    p.points.len(),
+                    distance(p.length()),
+                    num(p.start_alt(), 0),
+                    num(p.end_alt(), 0)
+                )
+                    }
+                    (None, None) => "Senza profilo il suolo va in linea retta tra le due quote. \
+                     Disegna una traccia da A a B in un programma di cartografia (o esporta \
+                     un percorso) e importala in GPX o KML con le quote."
+                        .into(),
+                }));
+            if self.terrain() {
+                let tab = |label: &'static str, v: bool| -> Element<'static, Message> {
+                    button(text(label).size(theme::TEXT_SM).font(theme::SANS_MEDIUM))
+                        .width(Length::Fill)
+                        .padding([5, 8])
+                        .style(theme::tab(self.profile_view == v))
+                        .on_press(m(Msg::ProfileView(v)))
+                        .into()
+                };
+                col = col.push(crate::rf::segmented(vec![
+                    tab("Profilo", true),
+                    tab("Attenuazione", false),
+                ]));
+            }
+        }
         if s.env.indoor() {
             col = col.push(self.field("Pareti attraversate", Field::Walls, ""));
             col = col.push(Self::hint(format!(
@@ -527,9 +793,19 @@ impl WirelessState {
                     .into()
             };
             col = col.push(crate::rf::segmented(vec![
-                tab("BER e Eb/N0", ModView::Ber),
+                tab("BER", ModView::Ber),
                 tab("Shannon", ModView::Shannon),
+                tab("Costellazione", ModView::Constellation),
             ]));
+            if self.view == ModView::Constellation {
+                col = col.push(Self::hint(
+                    "I punti bianchi sono i simboli ideali, le linee tratteggiate le soglie di \
+                     decisione. La nuvola blu sono i simboli ricevuti con il rumore nel caso \
+                     peggiore; in rosso quelli che passano la soglia e diventano errori (prima \
+                     della correzione). Prova una modulazione più densa: i punti si \
+                     avvicinano e la nuvola li confonde.",
+                ));
+            }
         }
         col = col.push(space::vertical().height(4));
         col = col.push(widgets::section("La modulazione"));
@@ -668,6 +944,22 @@ impl WirelessState {
             "Le parti che non reggono questa tensione vogliono un regolatore: le trovi tra le \
              verifiche.",
         ));
+        col = col.push(space::vertical().height(4));
+        col = col.push(widgets::section("Energia del nodo A"));
+        col = col.push(self.field("Tempo in trasmissione", Field::Duty, "%"));
+        col = col.push(self.field("Altri carichi (telecamera…)", Field::Extra, "W"));
+        col = col.push(self.field("Batteria (0 = rete)", Field::Battery, "Wh"));
+        if self.specs.battery_wh > 0.0 {
+            col = col.push(self.field("Temperatura minima", Field::Temp, "°C"));
+            col = col.push(self.field("Autonomia voluta", Field::Hours, "h"));
+        }
+        col = col.push(Self::hint(if self.specs.wifi() {
+            "Il Wi-Fi resta in ascolto tra un pacchetto e l'altro: fuori dalla trasmissione \
+                 conta la corrente di ricezione. Al freddo la batteria dà meno capacità."
+        } else {
+            "Tra un messaggio e l'altro la radio dorme (corrente trascurabile): conta solo \
+                 il tempo in trasmissione. Al freddo la batteria dà meno capacità."
+        }));
         if let Some(d) = &self.design {
             col = col.push(space::vertical().height(4));
             col = col.push(widgets::section("Riepilogo"));
@@ -814,6 +1106,111 @@ impl WirelessState {
         ]
         .spacing(12)
         .into()
+    }
+
+    /// Il profilo del terreno con la linea di vista e la prima zona di Fresnel.
+    fn profile_plot(&self, d: &Design) -> Plot {
+        let s = &self.specs;
+        let prof = s.path_profile();
+        let pc = &d.path;
+        let len = prof.length().max(1.0);
+        let n = 240;
+        let k_r = 2.0 * terrain::K_FACTOR * 6_371_000.0;
+        let mut ground = Vec::new();
+        let mut los = Vec::new();
+        let mut f60 = Vec::new();
+        let mut f_lo = Vec::new();
+        let mut f_hi = Vec::new();
+        for i in 0..=n {
+            let x = len * i as f64 / n as f64;
+            let line = pc.z_a + (pc.z_b - pc.z_a) * x / len;
+            let r1 = propagation::fresnel_radius(s.f, x.max(1e-3), (len - x).max(1e-3));
+            ground.push((x / 1000.0, prof.ground(x) + x * (len - x) / k_r));
+            los.push((x / 1000.0, line));
+            f60.push((x / 1000.0, line - 0.6 * r1));
+            f_lo.push((x / 1000.0, line - r1));
+            f_hi.push((x / 1000.0, line + r1));
+        }
+        let all = ground.iter().chain(f_hi.iter()).chain(f_lo.iter());
+        let (lo, hi) = all.fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.1), a.1.max(p.1)));
+        let step = crate::dsp::chart::nice_step((hi - lo).max(10.0), 8.0);
+        let mut p = Plot::new(
+            (0.0, len / 1000.0),
+            ((lo / step).floor() * step, (hi / step).ceil() * step + step),
+        );
+        p.x_fmt = |v| format!("{} km", tick(v));
+        p.y_fmt = |v| format!("{} m", num(v, 0));
+        p.x_label = "distanza da A".into();
+        p.y_label = "quota sul livello del mare".into();
+        p.header = format!(
+            "Profilo {} · terreno con la curvatura (k = 4/3) e prima zona di Fresnel a {}",
+            if s.profile.is_some() {
+                "importato"
+            } else {
+                "in linea retta tra le quote"
+            },
+            freq(s.f)
+        );
+        let warn = Color::from_rgb(0.98, 0.75, 0.2);
+        p.curves.push(Curve {
+            label: "zona di Fresnel".into(),
+            color: Color::from_rgba(0.56, 0.78, 1.0, 0.6),
+            points: f_hi,
+            strong: false,
+        });
+        p.curves.push(Curve {
+            label: String::new(),
+            color: Color::from_rgba(0.56, 0.78, 1.0, 0.6),
+            points: f_lo,
+            strong: false,
+        });
+        p.curves.push(Curve {
+            label: "60 %".into(),
+            color: warn,
+            points: f60,
+            strong: false,
+        });
+        p.curves.push(Curve {
+            label: "linea di vista".into(),
+            color: theme::CHANNELS[0],
+            points: los,
+            strong: true,
+        });
+        p.curves.push(Curve {
+            label: "terreno".into(),
+            color: Color::from_rgb(0.75, 0.6, 0.42),
+            points: ground,
+            strong: true,
+        });
+        p.dots.push(Dot {
+            label: format!("A {} m, inclina {}°", num(pc.z_a, 0), signed(pc.tilt_a, 1)),
+            x: 0.0,
+            y: pc.z_a,
+            color: theme::CHANNELS[0],
+        });
+        p.dots.push(Dot {
+            label: format!("B {} m, inclina {}°", num(pc.z_b, 0), signed(pc.tilt_b, 1)),
+            x: len / 1000.0,
+            y: pc.z_b,
+            color: theme::CHANNELS[0],
+        });
+        p.dots.push(Dot {
+            label: format!(
+                "punto critico: {} m liberi, r₁ {} m",
+                num(pc.worst_clearance, 1),
+                num(pc.worst_r1, 1)
+            ),
+            x: pc.worst_x / 1000.0,
+            y: pc.z_a + (pc.z_b - pc.z_a) * pc.worst_x / len - pc.worst_clearance,
+            color: if pc.ratio >= 0.6 {
+                Color::from_rgb(0.29, 0.87, 0.5)
+            } else if pc.ratio >= 0.0 {
+                warn
+            } else {
+                Color::from_rgb(0.97, 0.45, 0.45)
+            },
+        });
+        p
     }
 
     fn center_channel(&self, d: &Design) -> Element<'_, Message> {
@@ -978,15 +1375,41 @@ impl WirelessState {
             ]
             .spacing(6),
         ));
-        column![
-            container(crate::export::chart(
-                p,
-                "attenuazione-percorso",
+        if self.terrain() && s.env.outdoor() {
+            let pc = &d.path;
+            cards = cards.push(card(
+                column![
+                    title("Percorso".into()),
+                    kv("Distanza vera", distance(pc.slant)),
+                    kv("Dislivello", format!("{} m", signed(pc.z_b - pc.z_a, 0))),
+                    kv(
+                        "Inclinazione A / B",
+                        format!("{}° / {}°", signed(pc.tilt_a, 1), signed(pc.tilt_b, 1))
+                    ),
+                    kv(
+                        "Diffrazione",
+                        if s.profile.is_some() {
+                            format!("{} dB", num(pc.diffraction_db, 1))
+                        } else {
+                            "serve il profilo".into()
+                        }
+                    ),
+                ]
+                .spacing(6),
+            ));
+        }
+        let chart = if self.profile_view && self.terrain() && s.env.outdoor() {
+            crate::export::chart(
+                self.profile_plot(d),
+                "profilo-percorso",
                 Length::Fill,
-                Length::Fill
-            ))
-            .padding([0, 12])
-            .height(Length::Fill),
+                Length::Fill,
+            )
+        } else {
+            crate::export::chart(p, "attenuazione-percorso", Length::Fill, Length::Fill)
+        };
+        column![
+            container(chart).padding([0, 12]).height(Length::Fill),
             cards.padding(iced::Padding {
                 top: 0.0,
                 right: 12.0,
@@ -1289,15 +1712,41 @@ impl WirelessState {
                 .spacing(6),
             ));
         }
+        let chart: Element<'_, Message> = match (self.view, md.modulation) {
+            (ModView::Constellation, Modulation::Digital(dm)) => {
+                let r = code_rate(s, &md);
+                let es = link_e + modulation::lin_to_db(dm.bits() * r);
+                let header = format!(
+                    "Costellazione {}{} · i simboli ricevuti al limite dell'evanescenza",
+                    dm.label(),
+                    if matches!(dm, Digital::Ofdm(_)) {
+                        " (ogni sottoportante)"
+                    } else {
+                        ""
+                    }
+                );
+                match Constellation::new(dm, es, header) {
+                    Some(c) => crate::export::chart(c, "costellazione", Length::Fill, Length::Fill),
+                    None => container(
+                        text(format!(
+                            "{}: {} segnali ortogonali, uno per dimensione. Non si disegnano su \
+                             un piano: il ricevitore confronta l'energia di {} correlatori e \
+                             sceglie il più forte.",
+                            dm.label(),
+                            num(2f64.powf(dm.bits()), 0),
+                            num(2f64.powf(dm.bits()), 0)
+                        ))
+                        .size(theme::TEXT_SM)
+                        .style(theme::text_secondary),
+                    )
+                    .center(Length::Fill)
+                    .into(),
+                }
+            }
+            _ => crate::export::chart(plot, "modulazione", Length::Fill, Length::Fill),
+        };
         column![
-            container(crate::export::chart(
-                plot,
-                "modulazione",
-                Length::Fill,
-                Length::Fill
-            ))
-            .padding([0, 12])
-            .height(Length::Fill),
+            container(chart).padding([0, 12]).height(Length::Fill),
             extra.padding(iced::Padding {
                 top: 0.0,
                 right: 12.0,
@@ -1366,7 +1815,7 @@ impl WirelessState {
 
         let mut rx = Vec::new();
         let b = part(c.rx_ant);
-        let mut q = d.p_rx - s.cable_db - d.mismatch_rx;
+        let mut q = d.p_rx - wireless::cable_b(s, c) - d.mismatch_rx;
         rx.push(Block {
             symbol: Symbol::Antenna,
             role: "Antenna".into(),
@@ -1542,12 +1991,20 @@ impl WirelessState {
         let mut col = column![title("Bilancio di collegamento".into())].spacing(6);
         col = col.push(total(
             "Potenza in uscita (radio o PA)",
-            dbm(d.p_tx_port + tx_filter + s.cable_db + d.mismatch_tx),
+            dbm(d.p_tx_port + tx_filter + wireless::cable_a(s, c) + d.mismatch_tx),
         ));
         if tx_filter > 0.0 {
             col = col.push(line("Filtro in trasmissione", -tx_filter, String::new()));
         }
-        col = col.push(line("Cavi e connettori di A", -s.cable_db, String::new()));
+        col = col.push(line(
+            "Cavi e connettori di A",
+            -wireless::cable_a(s, c),
+            if part(c.tx_radio).integrated() {
+                "antenna integrata".into()
+            } else {
+                String::new()
+            },
+        ));
         col = col.push(line(
             "Disadattamento antenna A",
             -d.mismatch_tx,
@@ -1555,7 +2012,15 @@ impl WirelessState {
         ));
         col = col.push(line("Guadagno antenna A", d.g_tx, String::new()));
         col = col.push(total("EIRP", dbm(d.eirp)));
-        col = col.push(line("Percorso", -d.path_loss, d.model.label().into()));
+        col = col.push(line(
+            "Percorso",
+            -d.path_loss,
+            if (d.path.slant - s.distance).abs() > 1.0 {
+                format!("{} su {}", d.model.label(), distance(d.path.slant))
+            } else {
+                d.model.label().into()
+            },
+        ));
         col = col.push(line("Guadagno antenna B", d.g_rx, String::new()));
         col = col.push(total("Ai morsetti dell'antenna B (mediana)", dbm(d.p_rx)));
         col = col.push(total(
@@ -1830,6 +2295,18 @@ impl WirelessState {
                     .push(kv("Rumore in ingresso", dbm(d.noise_floor)))
                     .push(kv("SNR mediano", format!("{} dB", num(d.snr, 1))))
                     .push(kv("Sensibilità", dbm(d.sensitivity)));
+                match &d.reverse {
+                    Some(r) => {
+                        col = col
+                            .push(kv("Ritorno B → A: EIRP", dbm(r.eirp)))
+                            .push(kv("Ritorno: ricevuto in A", dbm(r.p_rx)))
+                            .push(kv(
+                                "Ritorno: margine",
+                                format!("{} dB", signed(r.link_margin, 1)),
+                            ));
+                    }
+                    None => col = col.push(kv("Ritorno B → A", "solo andata".into())),
+                }
             }
             _ => {
                 col = col
@@ -1844,7 +2321,16 @@ impl WirelessState {
                     .push(kv(
                         "Potenza in trasmissione",
                         format!("{} mW", num(d.i_tx_ma * s.vdd, 0)),
+                    ))
+                    .push(kv("Media nodo A", watts(d.energy.p_a)))
+                    .push(kv("Media nodo B", watts(d.energy.p_b)))
+                    .push(kv(
+                        "Energia al giorno (A)",
+                        format!("{} Wh", num(d.energy.wh_day_a, 1)),
                     ));
+                if let Some(h) = d.energy.autonomy_h {
+                    col = col.push(kv("Autonomia di A", hours(h)));
+                }
             }
         }
         card(col)
@@ -1998,6 +2484,47 @@ impl WirelessState {
     }
 }
 
+/// Il rapporto di codice del modo: quello scelto nel modo personalizzato, quello della
+/// MCS per il Wi-Fi, altrimenti 1.
+fn code_rate(s: &Specs, md: &standards::Mode) -> f64 {
+    if s.standard().id == "custom" && md.coding_gain_db > 0.0 {
+        return s.code_rate;
+    }
+    match standards::wifi_parts(md.id) {
+        Some((_, mcs)) => [
+            0.5,
+            0.5,
+            0.75,
+            0.5,
+            0.75,
+            2.0 / 3.0,
+            0.75,
+            5.0 / 6.0,
+            0.75,
+            5.0 / 6.0,
+        ][mcs.min(9) as usize],
+        None => 1.0,
+    }
+}
+
+/// Una potenza in W o mW.
+fn watts(w: f64) -> String {
+    if w >= 1.0 {
+        format!("{} W", num(w, 1))
+    } else {
+        format!("{} mW", num(w * 1000.0, if w < 0.01 { 2 } else { 0 }))
+    }
+}
+
+/// Una durata in ore o giorni.
+fn hours(h: f64) -> String {
+    if h >= 72.0 {
+        format!("{} giorni", num(h / 24.0, 1))
+    } else {
+        format!("{} h", num(h, 1))
+    }
+}
+
 fn short_name(p: &Part) -> String {
     if p.generic {
         p.pn.to_string()
@@ -2145,9 +2672,9 @@ mod tests {
     fn i_passi_si_scorrono() {
         let mut s = WirelessState::default();
         assert!(s.design.is_some());
-        s.update(Msg::Step(4));
+        let _ = s.update(Msg::Step(4));
         assert_eq!(s.step(), 4);
-        s.update(Msg::Step(99));
+        let _ = s.update(Msg::Step(99));
         assert_eq!(s.step(), STEPS.len() - 1);
     }
 
@@ -2155,7 +2682,7 @@ mod tests {
     fn ogni_esempio_si_carica() {
         let mut s = WirelessState::default();
         for i in 0..scenarios().len() {
-            s.update(Msg::Scenario(ScenarioC(i)));
+            let _ = s.update(Msg::Scenario(ScenarioC(i)));
             assert!(s.design.is_some(), "esempio {i}");
         }
     }
@@ -2164,22 +2691,22 @@ mod tests {
     fn fissare_una_parte_la_tiene() {
         let mut s = WirelessState::default();
         let lna = parts::find("SKY65405-21").unwrap();
-        s.update(Msg::Pick(
+        let _ = s.update(Msg::Pick(
             Slot::RxLna,
             PickC(Pick::Part(lna), String::new()),
         ));
         assert_eq!(s.design.as_ref().unwrap().chain.rx_lna, Some(lna));
         // Cambiando banda la scelta non vale più e torna automatica.
-        s.update(Msg::Standard(StdC(4)));
+        let _ = s.update(Msg::Standard(StdC(4)));
         assert_ne!(s.design.as_ref().unwrap().chain.rx_lna, Some(lna));
     }
 
     #[test]
     fn i_campi_accettano_i_prefissi() {
         let mut s = WirelessState::default();
-        s.update(Msg::Num(Field::Distance, "1.5k".into()));
+        let _ = s.update(Msg::Num(Field::Distance, "1.5k".into()));
         assert_eq!(s.specs.distance, 1500.0);
-        s.update(Msg::Num(Field::Distance, "abc".into()));
+        let _ = s.update(Msg::Num(Field::Distance, "abc".into()));
         assert_eq!(s.specs.distance, 1500.0);
     }
 }

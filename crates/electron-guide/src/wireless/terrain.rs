@@ -81,8 +81,7 @@ pub fn parse(name: &str, text: &str) -> Result<Profile, String> {
     }
     if pts.iter().all(|p| p.2.is_none()) {
         return Err(
-            "I punti non hanno la quota: esporta la traccia con l'altimetria (elevazione)."
-                .into(),
+            "I punti non hanno la quota: esporta la traccia con l'altimetria (elevazione).".into(),
         );
     }
     // Le quote mancanti si prendono dal punto prima.
@@ -311,7 +310,8 @@ mod tests {
 
     #[test]
     fn senza_quote_e_un_errore() {
-        let g = r#"<gpx><trkpt lat="46" lon="11"></trkpt><trkpt lat="46.1" lon="11"></trkpt></gpx>"#;
+        let g =
+            r#"<gpx><trkpt lat="46" lon="11"></trkpt><trkpt lat="46.1" lon="11"></trkpt></gpx>"#;
         assert!(parse("x.gpx", g).is_err());
     }
 

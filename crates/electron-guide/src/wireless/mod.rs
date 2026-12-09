@@ -486,7 +486,7 @@ pub fn scenarios() -> Vec<Scenario> {
             sp.antennas = AntennaPref::Directional;
             sp.vdd = 5.0;
         }),
-        s("Video dalla Marzola a Pergine, 5 GHz", |sp| {
+        s("Diretta video dalla Marzola a Pergine, 5 GHz", |sp| {
             sp.standard = std_index("wifi5");
             sp.f = 5.6e9;
             sp.mode = mode_index("wifi5", "ac20mcs0");
@@ -504,10 +504,11 @@ pub fn scenarios() -> Vec<Scenario> {
             sp.vdd = 24.0;
             sp.cable_db = 0.5;
             sp.min_distance = 5000.0;
-            sp.battery_wh = 1200.0;
-            sp.temp_c = -10.0;
+            // Una giornata di gara a settembre, con una power station portatile.
+            sp.battery_wh = 300.0;
+            sp.temp_c = 5.0;
             sp.duty_tx = 0.8;
-            sp.hours_needed = 48.0;
+            sp.hours_needed = 10.0;
             sp.extra_w = 8.0;
         }),
     ]
@@ -1308,11 +1309,7 @@ fn checks(d: &Design, analog: bool) -> Vec<Check> {
             Check::new(
                 1,
                 "Inclinazione delle antenne",
-                format!(
-                    "A {}°, B {}°",
-                    signed(p.tilt_a, 1),
-                    signed(p.tilt_b, 1)
-                ),
+                format!("A {}°, B {}°", signed(p.tilt_a, 1), signed(p.tilt_b, 1)),
                 format!(
                     "distanza vera {} (in pianta {})",
                     distance(p.slant),
@@ -2112,7 +2109,7 @@ mod tests {
         let c = propose(&sp, &auto).unwrap();
         let d = evaluate(&sp, &c);
         let h = d.energy.autonomy_h.unwrap();
-        assert!(h > 24.0 && h < 200.0, "{h}");
+        assert!(h > sp.hours_needed && h < 200.0, "{h}");
     }
 
     #[test]
@@ -2228,10 +2225,19 @@ mod dump {
                 d.eirp, d.path_loss, d.fade_margin, d.p_rx, d.sensitivity, d.sens_radio, d.impl_loss, d.cascade.nf_db, d.snr, d.snr_req, d.link_margin, d.max_range, d.capacity
             );
             if let Some(r) = &d.reverse {
-                println!("  ritorno: eirp {:.1} prx {:.1} sens {:.1} margine {:.1}", r.eirp, r.p_rx, r.sensitivity, r.link_margin);
+                println!(
+                    "  ritorno: eirp {:.1} prx {:.1} sens {:.1} margine {:.1}",
+                    r.eirp, r.p_rx, r.sensitivity, r.link_margin
+                );
             }
-            println!("  energia A {:.2} W B {:.2} W autonomia {:?}", d.energy.p_a, d.energy.p_b, d.energy.autonomy_h);
-            println!("  percorso: slant {:.0} tilt {:.1}/{:.1} ratio {:.2}", d.path.slant, d.path.tilt_a, d.path.tilt_b, d.path.ratio);
+            println!(
+                "  energia A {:.2} W B {:.2} W autonomia {:?}",
+                d.energy.p_a, d.energy.p_b, d.energy.autonomy_h
+            );
+            println!(
+                "  percorso: slant {:.0} tilt {:.1}/{:.1} ratio {:.2}",
+                d.path.slant, d.path.tilt_a, d.path.tilt_b, d.path.ratio
+            );
             for ch in &d.checks {
                 if ch.status != Status::Ok {
                     println!(
