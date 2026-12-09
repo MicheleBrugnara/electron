@@ -65,6 +65,11 @@ pub fn constellation() -> Msg {
     Msg::Wireless(wireless::Msg::View(wireless::ModView::Constellation))
 }
 
+/// Per le schermate: la nuvola al limite richiesto.
+pub fn cloud_at_limit() -> Msg {
+    Msg::Wireless(wireless::Msg::CloudAtLimit(true))
+}
+
 /// Per le schermate: il profilo del terreno (`true`) o le curve d'attenuazione.
 pub fn profile_view(on: bool) -> Msg {
     Msg::Wireless(wireless::Msg::ProfileView(on))

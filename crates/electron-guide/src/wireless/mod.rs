@@ -263,7 +263,7 @@ impl Specs {
 
     /// Carica un profilo: distanza e quote vengono dal file.
     pub fn set_profile(&mut self, p: Profile) {
-        self.distance = p.length();
+        self.distance = p.length().round().max(1.0);
         self.alt_a = p.start_alt();
         self.alt_b = p.end_alt();
         self.profile = Some(p);

@@ -244,6 +244,8 @@ pub enum Msg {
     ProfileLoaded(Result<(String, String), String>),
     ClearProfile,
     ProfileView(bool),
+    /// La nuvola della costellazione al limite richiesto (`true`) o con il collegamento.
+    CloudAtLimit(bool),
 }
 
 pub struct WirelessState {
@@ -258,6 +260,7 @@ pub struct WirelessState {
     profile_view: bool,
     /// L'ultimo errore nel leggere un profilo.
     profile_error: Option<String>,
+    cloud_at_limit: bool,
 }
 
 impl Default for WirelessState {
@@ -272,6 +275,7 @@ impl Default for WirelessState {
             view: ModView::Ber,
             profile_view: false,
             profile_error: None,
+            cloud_at_limit: false,
         };
         s.load(0);
         s
@@ -407,6 +411,10 @@ impl WirelessState {
             }
             Msg::ProfileView(v) => {
                 self.profile_view = v;
+                return Task::none();
+            }
+            Msg::CloudAtLimit(v) => {
+                self.cloud_at_limit = v;
                 return Task::none();
             }
             Msg::Standard(c) => {
@@ -798,6 +806,18 @@ impl WirelessState {
                 tab("Costellazione", ModView::Constellation),
             ]));
             if self.view == ModView::Constellation {
+                let tab = |label: &'static str, v: bool| -> Element<'static, Message> {
+                    button(text(label).size(theme::TEXT_SM).font(theme::SANS_MEDIUM))
+                        .width(Length::Fill)
+                        .padding([5, 8])
+                        .style(theme::tab(self.cloud_at_limit == v))
+                        .on_press(m(Msg::CloudAtLimit(v)))
+                        .into()
+                };
+                col = col.push(crate::rf::segmented(vec![
+                    tab("Il collegamento", false),
+                    tab("Al limite", true),
+                ]));
                 col = col.push(Self::hint(
                     "I punti bianchi sono i simboli ideali, le linee tratteggiate le soglie di \
                      decisione. La nuvola blu sono i simboli ricevuti con il rumore nel caso \
@@ -1194,22 +1214,27 @@ impl WirelessState {
             y: pc.z_b,
             color: theme::CHANNELS[0],
         });
-        p.dots.push(Dot {
-            label: format!(
-                "punto critico: {} m liberi, r₁ {} m",
-                num(pc.worst_clearance, 1),
-                num(pc.worst_r1, 1)
-            ),
-            x: pc.worst_x / 1000.0,
-            y: pc.z_a + (pc.z_b - pc.z_a) * pc.worst_x / len - pc.worst_clearance,
-            color: if pc.ratio >= 0.6 {
-                Color::from_rgb(0.29, 0.87, 0.5)
-            } else if pc.ratio >= 0.0 {
-                warn
-            } else {
-                Color::from_rgb(0.97, 0.45, 0.45)
-            },
-        });
+        // Il punto critico, se non è attaccato a un'antenna (lì l'etichetta si
+        // sovrapporrebbe).
+        let near_end = pc.worst_x < 0.08 * len || pc.worst_x > 0.92 * len;
+        if !near_end {
+            p.dots.push(Dot {
+                label: format!(
+                    "punto critico: {} m liberi, r₁ {} m",
+                    num(pc.worst_clearance, 1),
+                    num(pc.worst_r1, 1)
+                ),
+                x: pc.worst_x / 1000.0,
+                y: pc.z_a + (pc.z_b - pc.z_a) * pc.worst_x / len - pc.worst_clearance,
+                color: if pc.ratio >= 0.6 {
+                    Color::from_rgb(0.29, 0.87, 0.5)
+                } else if pc.ratio >= 0.0 {
+                    warn
+                } else {
+                    Color::from_rgb(0.97, 0.45, 0.45)
+                },
+            });
+        }
         p
     }
 
@@ -1382,10 +1407,8 @@ impl WirelessState {
                     title("Percorso".into()),
                     kv("Distanza vera", distance(pc.slant)),
                     kv("Dislivello", format!("{} m", signed(pc.z_b - pc.z_a, 0))),
-                    kv(
-                        "Inclinazione A / B",
-                        format!("{}° / {}°", signed(pc.tilt_a, 1), signed(pc.tilt_b, 1))
-                    ),
+                    kv("Inclinazione A", format!("{}°", signed(pc.tilt_a, 1))),
+                    kv("Inclinazione B", format!("{}°", signed(pc.tilt_b, 1))),
                     kv(
                         "Diffrazione",
                         if s.profile.is_some() {
@@ -1715,14 +1738,24 @@ impl WirelessState {
         let chart: Element<'_, Message> = match (self.view, md.modulation) {
             (ModView::Constellation, Modulation::Digital(dm)) => {
                 let r = code_rate(s, &md);
-                let es = link_e + modulation::lin_to_db(dm.bits() * r);
+                let eb = if self.cloud_at_limit {
+                    d.ebn0_req
+                } else {
+                    link_e
+                };
+                let es = eb + modulation::lin_to_db(dm.bits() * r);
                 let header = format!(
-                    "Costellazione {}{} · i simboli ricevuti al limite dell'evanescenza",
+                    "Costellazione {}{} · {}",
                     dm.label(),
                     if matches!(dm, Digital::Ofdm(_)) {
                         " (ogni sottoportante)"
                     } else {
                         ""
+                    },
+                    if self.cloud_at_limit {
+                        "con il segnale minimo che dà la BER voluta"
+                    } else {
+                        "il collegamento nel caso peggiore (dopo l'evanescenza)"
                     }
                 );
                 match Constellation::new(dm, es, header) {

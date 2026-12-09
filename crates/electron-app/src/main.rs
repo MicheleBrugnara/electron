@@ -717,6 +717,10 @@ impl App {
                 Ok("costellazione") => {
                     let _ = app.guide.update(guide::constellation());
                 }
+                Ok("costellazione-limite") => {
+                    let _ = app.guide.update(guide::constellation());
+                    let _ = app.guide.update(guide::cloud_at_limit());
+                }
                 Ok("attenuazione") => {
                     let _ = app.guide.update(guide::profile_view(false));
                 }
