@@ -260,6 +260,16 @@ pub const SHEETS: &[Sheet] = &[
         body: include_str!("../schede/segnali-reali.md"),
     },
     Sheet {
+        id: "collegamento-radio",
+        title: "Progettare un collegamento radio",
+        body: include_str!("../schede/collegamento-radio.md"),
+    },
+    Sheet {
+        id: "modulazioni",
+        title: "Modulazioni e capacità del canale",
+        body: include_str!("../schede/modulazioni.md"),
+    },
+    Sheet {
         id: "pcb",
         title: "Dalla simulazione al PCB",
         body: include_str!("../schede/pcb.md"),

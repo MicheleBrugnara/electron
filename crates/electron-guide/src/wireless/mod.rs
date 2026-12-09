@@ -1,0 +1,1690 @@
+//! Progetto guidato di un collegamento radio.
+//!
+//! Si parte dalle specifiche ([`Specs`]: standard, distanza, ambiente, bit rate,
+//! affidabilità) e si arriva a una catena di componenti veri ([`Chain`]) con il bilancio
+//! di collegamento ([`Design`]) e le verifiche di ogni passo. Il verso calcolato è
+//! dal trasmettitore (nodo A) al ricevitore (nodo B); in un collegamento simmetrico i due
+//! nodi montano le stesse parti e il conto vale anche al contrario.
+//!
+//! I passi della procedura sono in [`STEPS`]:
+//!
+//! 0. Requisiti: standard, modo, frequenza, distanza, bit rate;
+//! 1. Canale: modello di propagazione, zona di Fresnel, margine di evanescenza;
+//! 2. Modulazione: BER contro Eb/N0, capacità di Shannon, tempo in aria;
+//! 3. Componenti: radio, front-end, LNA, filtri, antenne e compatibilità;
+//! 4. Bilancio: livelli lungo la catena, sensibilità, margine e portata;
+//! 5. Sistema: lo schema a blocchi completo con consumi ed elenco delle parti.
+
+pub mod parts;
+pub mod standards;
+
+use electron_rf::cascade::{self, Cascade, Stage};
+use electron_rf::modulation::{self, lin_to_db};
+use electron_rf::propagation::{self, Fading, Model};
+
+use crate::{dbm, distance, num, rate, signed, Check, Status, StepInfo};
+use parts::{Kind, Part, PARTS};
+use standards::{Mode, Modulation, Standard, STANDARDS};
+
+pub const STEPS: [StepInfo; 6] = [
+    StepInfo {
+        title: "Requisiti",
+        subtitle: "Che cosa deve fare il collegamento",
+        sheet: "collegamento-radio",
+    },
+    StepInfo {
+        title: "Canale",
+        subtitle: "Quanto si perde nel percorso",
+        sheet: "collegamento-radio",
+    },
+    StepInfo {
+        title: "Modulazione",
+        subtitle: "Quanto segnale serve per i bit giusti",
+        sheet: "modulazioni",
+    },
+    StepInfo {
+        title: "Componenti",
+        subtitle: "Radio, front-end, filtri, antenne",
+        sheet: "collegamento-radio",
+    },
+    StepInfo {
+        title: "Bilancio",
+        subtitle: "Livelli, sensibilità e margine",
+        sheet: "collegamento-radio",
+    },
+    StepInfo {
+        title: "Sistema",
+        subtitle: "Schema a blocchi ed elenco parti",
+        sheet: "collegamento-radio",
+    },
+];
+
+/// L'ambiente in cui viaggia il segnale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Environment {
+    /// Antenne alte e prima zona di Fresnel libera: spazio libero.
+    LineOfSight,
+    /// Campo aperto con antenne basse: due raggi.
+    OpenField,
+    Suburban,
+    Urban,
+    Home,
+    Office,
+    Factory,
+}
+
+impl Environment {
+    pub const ALL: [Environment; 7] = [
+        Environment::LineOfSight,
+        Environment::OpenField,
+        Environment::Suburban,
+        Environment::Urban,
+        Environment::Home,
+        Environment::Office,
+        Environment::Factory,
+    ];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Environment::LineOfSight => "Vista libera, antenne alte",
+            Environment::OpenField => "Campo aperto, antenne basse",
+            Environment::Suburban => "Periferia (macrocella)",
+            Environment::Urban => "Città (macrocella)",
+            Environment::Home => "Dentro casa",
+            Environment::Office => "Ufficio",
+            Environment::Factory => "Capannone, magazzino",
+        }
+    }
+
+    pub fn outdoor(&self) -> bool {
+        !matches!(
+            self,
+            Environment::Home | Environment::Office | Environment::Factory
+        )
+    }
+
+    pub fn indoor(&self) -> bool {
+        !self.outdoor()
+    }
+
+    /// Lo scarto tipo dell'ombra lenta (dB).
+    pub fn shadow_db(&self) -> f64 {
+        match self {
+            Environment::LineOfSight => 2.0,
+            Environment::OpenField => 4.0,
+            Environment::Suburban | Environment::Urban | Environment::Office => 8.0,
+            Environment::Home => 7.0,
+            Environment::Factory => 6.0,
+        }
+    }
+
+    pub fn fading(&self) -> Fading {
+        match self {
+            Environment::LineOfSight => Fading::None,
+            Environment::OpenField | Environment::Factory => Fading::Rician,
+            _ => Fading::Rayleigh,
+        }
+    }
+}
+
+/// L'attenuazione tipica di una parete in laterizio (dB): cresce con la frequenza.
+pub fn wall_loss_db(f: f64) -> f64 {
+    5.0 + 2.5 * (f / 1e9).log2().max(0.0)
+}
+
+/// Che antenne si preferiscono.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AntennaPref {
+    Omni,
+    Directional,
+    Any,
+}
+
+impl AntennaPref {
+    pub fn label(&self) -> &'static str {
+        match self {
+            AntennaPref::Omni => "Omnidirezionali (nodi mobili, a stella)",
+            AntennaPref::Directional => "Direttive (punto-punto, puntate)",
+            AntennaPref::Any => "Indifferente: decide la procedura",
+        }
+    }
+}
+
+/// Le specifiche del collegamento.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Specs {
+    /// Indice in [`STANDARDS`].
+    pub standard: usize,
+    /// Indice nei modi dello standard.
+    pub mode: usize,
+    pub f: f64,
+    pub distance: f64,
+    /// La distanza minima tra i nodi: dà il segnale più forte che il ricevitore deve
+    /// reggere.
+    pub min_distance: f64,
+    /// Il bit rate che serve all'applicazione.
+    pub rate_needed: f64,
+    pub env: Environment,
+    /// Altezza dell'antenna del trasmettitore e del ricevitore (m).
+    pub ht: f64,
+    pub hr: f64,
+    pub walls: u32,
+    pub antennas: AntennaPref,
+    /// Probabilità che il collegamento funzioni (0,99 = 99 %).
+    pub availability: f64,
+    /// BER voluta (digitali).
+    pub ber: f64,
+    /// SNR voluto in uscita, dB (analogiche).
+    pub snr_out_db: f64,
+    /// Tensione di alimentazione dei nodi (V).
+    pub vdd: f64,
+    /// Perdita di cavi e connettori per ogni lato (dB).
+    pub cable_db: f64,
+    /// Byte utili per messaggio (per il tempo in aria).
+    pub payload: u32,
+}
+
+impl Specs {
+    pub fn standard(&self) -> &'static Standard {
+        &STANDARDS[self.standard.min(STANDARDS.len() - 1)]
+    }
+
+    pub fn mode(&self) -> &'static Mode {
+        let s = self.standard();
+        &s.modes[self.mode.min(s.modes.len() - 1)]
+    }
+
+    /// Il modello di propagazione dell'ambiente a questa frequenza.
+    pub fn model(&self) -> Model {
+        let hata_ok = (150e6..=2000e6).contains(&self.f);
+        match self.env {
+            Environment::LineOfSight => Model::FreeSpace,
+            Environment::OpenField => Model::TwoRay {
+                ht: self.ht,
+                hr: self.hr,
+            },
+            Environment::Suburban if hata_ok => Model::Hata {
+                hb: self.ht.max(self.hr).max(10.0),
+                hm: self.ht.min(self.hr).clamp(1.0, 10.0),
+                suburban: true,
+            },
+            Environment::Urban if hata_ok => Model::Hata {
+                hb: self.ht.max(self.hr).max(10.0),
+                hm: self.ht.min(self.hr).clamp(1.0, 10.0),
+                suburban: false,
+            },
+            Environment::Suburban => Model::LogDistance { n: 3.0 },
+            Environment::Urban => Model::LogDistance { n: 3.5 },
+            Environment::Home => Model::Indoor {
+                n: 28.0,
+                walls: self.walls,
+                wall_db: wall_loss_db(self.f),
+            },
+            Environment::Office => Model::Indoor {
+                n: 30.0,
+                walls: self.walls,
+                wall_db: wall_loss_db(self.f),
+            },
+            Environment::Factory => Model::Indoor {
+                n: 21.0,
+                walls: self.walls,
+                wall_db: wall_loss_db(self.f),
+            },
+        }
+    }
+
+    pub fn fade_margin(&self) -> f64 {
+        propagation::fade_margin(self.availability, self.env.shadow_db(), self.env.fading())
+    }
+
+    /// Imposta lo standard e rimette frequenza e modo validi.
+    pub fn set_standard(&mut self, i: usize) {
+        self.standard = i.min(STANDARDS.len() - 1);
+        let s = self.standard();
+        if !s.contains(self.f) || s.id != "custom" {
+            self.f = s.f0;
+        }
+        self.mode = self.mode.min(s.modes.len() - 1);
+        if s.id != "custom" {
+            self.mode = 0;
+        }
+    }
+}
+
+impl Default for Specs {
+    fn default() -> Self {
+        scenarios()[0].specs.clone()
+    }
+}
+
+/// Un esempio da cui partire.
+#[derive(Debug, Clone)]
+pub struct Scenario {
+    pub name: &'static str,
+    pub specs: Specs,
+}
+
+fn std_index(id: &str) -> usize {
+    STANDARDS.iter().position(|s| s.id == id).unwrap_or(0)
+}
+
+/// Gli esempi: ognuno mostra un caso tipico.
+pub fn scenarios() -> Vec<Scenario> {
+    let base = Specs {
+        standard: 0,
+        mode: 0,
+        f: 2.44e9,
+        distance: 20.0,
+        min_distance: 0.5,
+        rate_needed: 10e3,
+        env: Environment::Home,
+        ht: 1.2,
+        hr: 1.2,
+        walls: 2,
+        antennas: AntennaPref::Omni,
+        availability: 0.95,
+        ber: 1e-3,
+        snr_out_db: 20.0,
+        vdd: 3.0,
+        cable_db: 0.0,
+        payload: 20,
+    };
+    let s = |name, f: fn(&mut Specs)| {
+        let mut sp = base.clone();
+        f(&mut sp);
+        Scenario { name, specs: sp }
+    };
+    vec![
+        s("Sensore BLE in casa, 20 m e due muri", |_| {}),
+        s("Domotica Zigbee in ufficio, 20 m", |sp| {
+            sp.standard = std_index("zigbee");
+            sp.f = 2.44e9;
+            sp.distance = 20.0;
+            sp.env = Environment::Office;
+            sp.walls = 2;
+            sp.ber = 1e-4;
+            sp.rate_needed = 20e3;
+        }),
+        s("Contatore LoRa a 3 km in periferia", |sp| {
+            sp.standard = std_index("lora");
+            sp.f = 868.1e6;
+            sp.mode = 2;
+            sp.distance = 3000.0;
+            sp.env = Environment::Suburban;
+            sp.ht = 30.0;
+            sp.hr = 1.5;
+            sp.walls = 0;
+            sp.ber = 1e-5;
+            sp.rate_needed = 100.0;
+            sp.antennas = AntennaPref::Any;
+            sp.vdd = 3.3;
+            sp.cable_db = 1.0;
+            sp.min_distance = 5.0;
+        }),
+        s("Ponte Wi-Fi 5 GHz tra due edifici, 4 km", |sp| {
+            sp.standard = std_index("wifi5");
+            sp.f = 5.6e9;
+            sp.mode = 1;
+            sp.distance = 4000.0;
+            sp.env = Environment::LineOfSight;
+            sp.ht = 15.0;
+            sp.hr = 15.0;
+            sp.walls = 0;
+            sp.ber = 1e-5;
+            sp.rate_needed = 100e6;
+            sp.antennas = AntennaPref::Directional;
+            sp.availability = 0.999;
+            sp.vdd = 5.0;
+            sp.cable_db = 0.5;
+            sp.min_distance = 4000.0;
+        }),
+        s("Telecomando 433 MHz OOK in giardino, 60 m", |sp| {
+            sp.standard = std_index("ism433");
+            sp.f = 433.92e6;
+            sp.distance = 60.0;
+            sp.env = Environment::OpenField;
+            sp.ht = 1.0;
+            sp.hr = 1.5;
+            sp.walls = 0;
+            sp.rate_needed = 1000.0;
+            sp.vdd = 3.3;
+            sp.availability = 0.9;
+        }),
+        s("Walkie-talkie PMR446 in campagna, 2 km", |sp| {
+            sp.standard = std_index("pmr446");
+            sp.f = 446.05e6;
+            sp.distance = 2000.0;
+            sp.env = Environment::OpenField;
+            sp.ht = 1.5;
+            sp.hr = 1.5;
+            sp.walls = 0;
+            sp.snr_out_db = 20.0;
+            sp.vdd = 3.7;
+            sp.availability = 0.9;
+            sp.min_distance = 2.0;
+        }),
+        s("Tracker LTE-M a 2 km dalla cella", |sp| {
+            sp.standard = std_index("ltem");
+            sp.f = 847e6;
+            sp.distance = 2000.0;
+            sp.env = Environment::Suburban;
+            sp.ht = 1.5;
+            sp.hr = 30.0;
+            sp.walls = 0;
+            sp.ber = 1e-5;
+            sp.rate_needed = 50e3;
+            sp.antennas = AntennaPref::Any;
+            sp.vdd = 3.7;
+            sp.availability = 0.95;
+            sp.min_distance = 200.0;
+        }),
+        s("Esperimento: QPSK a 10 GHz, 1 km in vista", |sp| {
+            sp.standard = std_index("custom");
+            sp.mode = 1;
+            sp.f = 10e9;
+            sp.distance = 1000.0;
+            sp.env = Environment::LineOfSight;
+            sp.ht = 10.0;
+            sp.hr = 10.0;
+            sp.walls = 0;
+            sp.ber = 1e-6;
+            sp.rate_needed = 1e6;
+            sp.antennas = AntennaPref::Directional;
+            sp.vdd = 5.0;
+        }),
+    ]
+}
+
+/// Le parti scelte, per indice in [`PARTS`]. Il verso è da A (trasmette) a B (riceve).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chain {
+    pub tx_radio: usize,
+    /// Front-end usato come PA.
+    pub tx_fem: Option<usize>,
+    pub tx_filter: Option<usize>,
+    pub tx_ant: usize,
+    pub rx_ant: usize,
+    pub rx_filter: Option<usize>,
+    /// LNA o front-end usato come LNA.
+    pub rx_lna: Option<usize>,
+    pub rx_radio: usize,
+}
+
+/// I posti della catena, nell'ordine del segnale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Slot {
+    TxRadio,
+    TxFem,
+    TxFilter,
+    TxAnt,
+    RxAnt,
+    RxFilter,
+    RxLna,
+    RxRadio,
+}
+
+impl Slot {
+    pub const ALL: [Slot; 8] = [
+        Slot::TxRadio,
+        Slot::TxFem,
+        Slot::TxFilter,
+        Slot::TxAnt,
+        Slot::RxAnt,
+        Slot::RxFilter,
+        Slot::RxLna,
+        Slot::RxRadio,
+    ];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Slot::TxRadio => "Radio che trasmette (A)",
+            Slot::TxFem => "Amplificatore di potenza (PA)",
+            Slot::TxFilter => "Filtro in trasmissione",
+            Slot::TxAnt => "Antenna di A",
+            Slot::RxAnt => "Antenna di B",
+            Slot::RxFilter => "Filtro in ricezione",
+            Slot::RxLna => "Amplificatore a basso rumore (LNA)",
+            Slot::RxRadio => "Radio che riceve (B)",
+        }
+    }
+
+    pub fn optional(&self) -> bool {
+        matches!(
+            self,
+            Slot::TxFem | Slot::TxFilter | Slot::RxFilter | Slot::RxLna
+        )
+    }
+
+    pub fn get(&self, c: &Chain) -> Option<usize> {
+        match self {
+            Slot::TxRadio => Some(c.tx_radio),
+            Slot::TxFem => c.tx_fem,
+            Slot::TxFilter => c.tx_filter,
+            Slot::TxAnt => Some(c.tx_ant),
+            Slot::RxAnt => Some(c.rx_ant),
+            Slot::RxFilter => c.rx_filter,
+            Slot::RxLna => c.rx_lna,
+            Slot::RxRadio => Some(c.rx_radio),
+        }
+    }
+
+    /// Le parti che possono stare in questo posto con queste specifiche (frequenza,
+    /// standard e verso; l'alimentazione si verifica dopo).
+    pub fn candidates(&self, s: &Specs) -> Vec<usize> {
+        let st = s.standard();
+        let custom = st.id == "custom";
+        let ok = |p: &Part| p.covers(s.f) && p.fits(st.id) && (custom || !parts::is_didactic(p));
+        let of = |k: Kind| -> Vec<usize> {
+            PARTS
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.kind == k && ok(p))
+                .map(|(i, _)| i)
+                .collect()
+        };
+        match self {
+            Slot::TxRadio => PARTS
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.can_tx() && p.supports(st.id, s.mode().id) && ok(p))
+                .map(|(i, _)| i)
+                .collect(),
+            Slot::RxRadio => PARTS
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.can_rx() && p.supports(st.id, s.mode().id) && ok(p))
+                .map(|(i, _)| i)
+                .collect(),
+            Slot::TxFem => of(Kind::Fem),
+            Slot::TxFilter | Slot::RxFilter => of(Kind::Filter),
+            Slot::TxAnt | Slot::RxAnt => of(Kind::Antenna)
+                .into_iter()
+                .filter(|&i| {
+                    let a = &PARTS[i];
+                    let side = if *self == Slot::TxAnt {
+                        a.can_tx()
+                    } else {
+                        a.can_rx()
+                    };
+                    side && (s.antennas != AntennaPref::Omni || !a.directional)
+                })
+                .collect(),
+            Slot::RxLna => {
+                let mut v = of(Kind::Lna);
+                v.extend(of(Kind::Fem));
+                v
+            }
+        }
+    }
+}
+
+/// Una scelta imposta dall'utente per un posto della catena.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    Auto,
+    None,
+    Part(usize),
+}
+
+/// Un punto del diagramma dei livelli.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Level {
+    pub label: String,
+    /// Il segnale (dBm) dopo il blocco.
+    pub signal: f64,
+    /// Il rumore (dBm) nello stesso punto, solo in ricezione.
+    pub noise: Option<f64>,
+}
+
+/// Il progetto calcolato.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Design {
+    pub specs: Specs,
+    pub chain: Chain,
+    pub model: Model,
+    pub bandwidth: f64,
+    pub rate: f64,
+    /// Potenza in uscita dalla radio (dBm).
+    pub p_radio: f64,
+    /// Potenza al connettore d'antenna di A, dopo filtro e cavo (dBm).
+    pub p_tx_port: f64,
+    pub eirp: f64,
+    /// L'EIRP che si avrebbe con la potenza massima, se è stata ridotta per stare nel
+    /// limite.
+    pub eirp_unlimited: Option<f64>,
+    pub g_tx: f64,
+    pub g_rx: f64,
+    pub mismatch_tx: f64,
+    pub mismatch_rx: f64,
+    pub path_loss: f64,
+    pub fade_margin: f64,
+    /// Potenza (mediana) ai morsetti dell'antenna di B.
+    pub p_rx: f64,
+    pub stages: Vec<Stage>,
+    pub cascade: Cascade,
+    /// Rumore riportato all'ingresso: kTB + NF (dBm).
+    pub noise_floor: f64,
+    /// SNR mediano nella banda.
+    pub snr: f64,
+    /// Eb/N0 mediano (digitali) o γ = S/(N0·W) (analogiche), dB.
+    pub ebn0: f64,
+    /// SNR che la teoria chiede per la qualità voluta.
+    pub snr_req: f64,
+    /// Eb/N0 (o γ) che la teoria chiede, codifica compresa.
+    pub ebn0_req: f64,
+    /// Quanto la radio di B perde rispetto alla teoria (dB); negativo se fa meglio.
+    pub impl_loss: f64,
+    /// Sensibilità della radio da sola (datasheet o teoria).
+    pub sens_radio: f64,
+    /// Sensibilità del ricevitore completo, ai morsetti d'antenna.
+    pub sensitivity: f64,
+    /// Margine sulla mediana: p_rx − sensibilità.
+    pub margin: f64,
+    /// Margine dopo aver tolto quello di evanescenza.
+    pub link_margin: f64,
+    pub max_range: f64,
+    /// Capacità di Shannon con il segnale al limite dell'evanescenza.
+    pub capacity: f64,
+    /// Segnale più forte (alla distanza minima) ai morsetti d'antenna.
+    pub strongest: f64,
+    pub levels_tx: Vec<Level>,
+    pub levels_rx: Vec<Level>,
+    pub time_on_air: Option<f64>,
+    pub i_tx_ma: f64,
+    pub i_rx_ma: f64,
+    pub checks: Vec<Check>,
+}
+
+fn part(i: usize) -> &'static Part {
+    &PARTS[i.min(PARTS.len() - 1)]
+}
+
+/// L'SNR (dB, nella banda del modo) che la teoria chiede per la qualità `q` (BER, o SNR
+/// d'uscita in dB per le analogiche), con l'Eb/N0 o il γ corrispondente.
+pub fn required(mode: &Mode, q: f64) -> (f64, f64) {
+    match mode.modulation {
+        Modulation::Digital(d) => {
+            let e = d.ebn0_for(q) - mode.coding_gain_db;
+            (e + lin_to_db(mode.rate / mode.bandwidth), e)
+        }
+        Modulation::Analog(a, w) => {
+            let g = a.gamma_for(q);
+            (g - lin_to_db(mode.bandwidth / w), g)
+        }
+    }
+}
+
+/// I numeri principali, senza verifiche: servono anche alla ricerca automatica.
+struct Core {
+    p_radio: f64,
+    p_tx_port: f64,
+    eirp: f64,
+    eirp_unlimited: Option<f64>,
+    mismatch_tx: f64,
+    mismatch_rx: f64,
+    path_loss: f64,
+    p_rx: f64,
+    stages: Vec<Stage>,
+    cascade: Cascade,
+    sens_radio: f64,
+    impl_loss: f64,
+    snr_req: f64,
+    ebn0_req: f64,
+    sensitivity: f64,
+    strongest: f64,
+}
+
+fn core(s: &Specs, c: &Chain) -> Core {
+    let st = s.standard();
+    let mode = s.mode();
+    let quality = if mode.modulation.is_analog() {
+        s.snr_out_db
+    } else {
+        s.ber
+    };
+    let radio_tx = part(c.tx_radio);
+    let ant_tx = part(c.tx_ant);
+    let ant_rx = part(c.rx_ant);
+    let mismatch_tx = cascade::mismatch_loss_db(ant_tx.vswr);
+    let mismatch_rx = cascade::mismatch_loss_db(ant_rx.vswr);
+    let tx_filter = c.tx_filter.map(|i| part(i).il_db).unwrap_or(0.0);
+    let after_radio = tx_filter + s.cable_db + mismatch_tx;
+
+    // Potenza in trasmissione: la massima, poi ridotta se supera il limite di legge.
+    let backoff = match mode.modulation {
+        Modulation::Digital(d) => d.pa_backoff_db(),
+        Modulation::Analog(modulation::Analog::Fm { .. }, _) => 0.0,
+        Modulation::Analog(..) => 6.0,
+    };
+    let (mut p_radio, mut p_out) = match c.tx_fem.map(part) {
+        Some(fem) => {
+            let out = (radio_tx.tx_max_dbm + fem.pa_gain_db).min(fem.psat_dbm - backoff);
+            (out - fem.pa_gain_db, out)
+        }
+        None => (radio_tx.tx_max_dbm, radio_tx.tx_max_dbm),
+    };
+    let eirp_max = p_out - after_radio + ant_tx.gain_dbi;
+    let mut eirp_unlimited = None;
+    if eirp_max > st.eirp_max_dbm + 1e-9 {
+        let cut = eirp_max - st.eirp_max_dbm;
+        p_out -= cut;
+        p_radio -= cut;
+        eirp_unlimited = Some(eirp_max);
+    }
+    let p_tx_port = p_out - after_radio;
+    let eirp = p_tx_port + ant_tx.gain_dbi;
+
+    let model = s.model();
+    let path_loss = model.loss_db(s.f, s.distance);
+    let p_rx = eirp - path_loss + ant_rx.gain_dbi;
+
+    // Catena di ricezione, dai morsetti d'antenna alla radio.
+    let radio_rx = part(c.rx_radio);
+    let mut stages = Vec::new();
+    let feed = s.cable_db + mismatch_rx;
+    if feed > 0.0 {
+        stages.push(Stage::passive("Cavo e disadattamento", feed));
+    }
+    if let Some(f) = c.rx_filter.map(part) {
+        stages.push(Stage::passive(f.pn, f.il_db));
+    }
+    if let Some(l) = c.rx_lna.map(part) {
+        stages.push(Stage::active(
+            l.pn,
+            l.gain_db,
+            l.nf_db,
+            l.iip3_dbm,
+            l.op1db_dbm,
+        ));
+    }
+    stages.push(Stage::active(radio_rx.pn, 0.0, radio_rx.nf_db, None, None));
+    let cas = cascade::cascade(&stages);
+
+    let kt_b = cascade::thermal_noise_dbm(mode.bandwidth);
+    let (snr_ref, _) = required(mode, mode.reference);
+    let (snr_req, ebn0_req) = required(mode, quality);
+    let (sens_radio, impl_loss) = match radio_rx.sensitivity(mode.id) {
+        Some(sens) => (sens, sens - (kt_b + radio_rx.nf_db + snr_ref)),
+        None => (kt_b + radio_rx.nf_db + snr_req, 0.0),
+    };
+    let sensitivity = kt_b + cas.nf_db + snr_req + impl_loss;
+    let strongest =
+        eirp - propagation::Model::FreeSpace.loss_db(s.f, s.min_distance) + ant_rx.gain_dbi;
+    Core {
+        p_radio,
+        p_tx_port,
+        eirp,
+        eirp_unlimited,
+        mismatch_tx,
+        mismatch_rx,
+        path_loss,
+        p_rx,
+        stages,
+        cascade: cas,
+        sens_radio,
+        impl_loss,
+        snr_req,
+        ebn0_req,
+        sensitivity,
+        strongest,
+    }
+}
+
+/// Il livello del segnale più forte all'ingresso dell'LNA e della radio di B.
+fn overload(s: &Specs, c: &Chain, strongest: f64) -> (Option<(f64, f64)>, (f64, f64)) {
+    let mut p = strongest - s.cable_db - cascade::mismatch_loss_db(part(c.rx_ant).vswr);
+    if let Some(f) = c.rx_filter.map(part) {
+        p -= f.il_db;
+    }
+    let lna = c.rx_lna.map(part).map(|l| {
+        let ip1 = l.op1db_dbm.map(|o| o - l.gain_db + 1.0).unwrap_or(-10.0);
+        (p, ip1)
+    });
+    if let Some(l) = c.rx_lna.map(part) {
+        p += l.gain_db;
+    }
+    (lna, (p, part(c.rx_radio).max_input_dbm))
+}
+
+/// Calcola il progetto con le parti date.
+pub fn evaluate(s: &Specs, c: &Chain) -> Design {
+    let st = s.standard();
+    let mode = s.mode();
+    let k = core(s, c);
+    let model = s.model();
+    let fade = s.fade_margin();
+    let analog = mode.modulation.is_analog();
+    let kt_b = cascade::thermal_noise_dbm(mode.bandwidth);
+    let noise_floor = kt_b + k.cascade.nf_db;
+    let snr = k.p_rx - noise_floor;
+    let ebn0 = match mode.modulation {
+        Modulation::Digital(_) => snr + lin_to_db(mode.bandwidth / mode.rate),
+        Modulation::Analog(_, w) => snr + lin_to_db(mode.bandwidth / w),
+    };
+    let margin = k.p_rx - k.sensitivity;
+    let link_margin = margin - fade;
+    let ant_tx = part(c.tx_ant);
+    let ant_rx = part(c.rx_ant);
+    let max_loss = k.eirp + ant_rx.gain_dbi - k.sensitivity - fade;
+    let max_range = model.range_for(s.f, max_loss);
+    let capacity = modulation::shannon(
+        mode.bandwidth,
+        modulation::db_to_lin(snr - fade - k.impl_loss),
+    );
+
+    // Livelli lungo la catena.
+    let radio_tx = part(c.tx_radio);
+    let mut levels_tx = vec![Level {
+        label: radio_tx.pn.to_string(),
+        signal: k.p_radio,
+        noise: None,
+    }];
+    let mut p = k.p_radio;
+    if let Some(f) = c.tx_fem.map(part) {
+        p += f.pa_gain_db;
+        levels_tx.push(Level {
+            label: f.pn.to_string(),
+            signal: p,
+            noise: None,
+        });
+    }
+    if let Some(f) = c.tx_filter.map(part) {
+        p -= f.il_db;
+        levels_tx.push(Level {
+            label: f.pn.to_string(),
+            signal: p,
+            noise: None,
+        });
+    }
+    levels_tx.push(Level {
+        label: "EIRP".into(),
+        signal: k.eirp,
+        noise: None,
+    });
+    let mut levels_rx = vec![Level {
+        label: "Antenna B".into(),
+        signal: k.p_rx,
+        noise: Some(kt_b),
+    }];
+    let mut sig = k.p_rx;
+    let mut g = 0.0;
+    for (i, st) in k.stages.iter().enumerate() {
+        sig += st.gain_db;
+        g += st.gain_db;
+        levels_rx.push(Level {
+            label: st.name.clone(),
+            signal: sig,
+            noise: Some(kt_b + k.cascade.nf_after[i] + g),
+        });
+    }
+
+    let time_on_air = (st.id == "lora").then(|| {
+        let sf = match mode.modulation {
+            Modulation::Digital(modulation::Digital::Orthogonal(m)) => (m as f64).log2() as u32,
+            _ => 7,
+        };
+        modulation::lora_time_on_air(sf, mode.bandwidth, s.payload, 1)
+    });
+
+    let sum = |sel: fn(&Part) -> f64, ids: &[Option<usize>]| -> f64 {
+        ids.iter().flatten().map(|&i| sel(part(i))).sum::<f64>()
+    };
+    let i_tx_ma = sum(|p| p.i_tx_ma, &[Some(c.tx_radio), c.tx_fem]);
+    let i_rx_ma = sum(|p| p.i_rx_ma, &[Some(c.rx_radio), c.rx_lna]);
+
+    let mut d = Design {
+        specs: s.clone(),
+        chain: *c,
+        model,
+        bandwidth: mode.bandwidth,
+        rate: mode.rate,
+        p_radio: k.p_radio,
+        p_tx_port: k.p_tx_port,
+        eirp: k.eirp,
+        eirp_unlimited: k.eirp_unlimited,
+        g_tx: ant_tx.gain_dbi,
+        g_rx: ant_rx.gain_dbi,
+        mismatch_tx: k.mismatch_tx,
+        mismatch_rx: k.mismatch_rx,
+        path_loss: k.path_loss,
+        fade_margin: fade,
+        p_rx: k.p_rx,
+        stages: k.stages,
+        cascade: k.cascade,
+        noise_floor,
+        snr,
+        ebn0,
+        snr_req: k.snr_req,
+        ebn0_req: k.ebn0_req,
+        impl_loss: k.impl_loss,
+        sens_radio: k.sens_radio,
+        sensitivity: k.sensitivity,
+        margin,
+        link_margin,
+        max_range,
+        capacity,
+        strongest: k.strongest,
+        levels_tx,
+        levels_rx,
+        time_on_air,
+        i_tx_ma,
+        i_rx_ma,
+        checks: Vec::new(),
+    };
+    d.checks = checks(&d, analog);
+    d
+}
+
+fn checks(d: &Design, analog: bool) -> Vec<Check> {
+    let s = &d.specs;
+    let st = s.standard();
+    let mode = s.mode();
+    let c = &d.chain;
+    let mut v = Vec::new();
+
+    // ---- 0 Requisiti ----
+    v.push(
+        Check::new(
+            0,
+            "Frequenza nella banda dello standard",
+            crate::freq(s.f),
+            format!("{} – {}", crate::freq(st.f_lo), crate::freq(st.f_hi)),
+            st.regulation,
+            if st.contains(s.f) {
+                Status::Ok
+            } else {
+                Status::Fail
+            },
+        )
+        .note("Fuori banda la radio non è a norma: scegli una frequenza dentro i limiti."),
+    );
+    if !analog {
+        v.push(
+            Check::new(
+                0,
+                "Bit rate del modo rispetto a quello che serve",
+                rate(mode.rate),
+                format!("≥ {}", rate(s.rate_needed)),
+                "requisito dell'applicazione",
+                if mode.rate >= s.rate_needed {
+                    Status::Ok
+                } else {
+                    Status::Fail
+                },
+            )
+            .note("Scegli un modo più veloce: costa sensibilità, quindi portata."),
+        );
+    }
+
+    // ---- 1 Canale ----
+    if let Some(w) = d.model.validity(s.f, s.distance) {
+        v.push(
+            Check::new(
+                1,
+                "Campo di validità del modello",
+                format!("{} a {}", crate::freq(s.f), distance(s.distance)),
+                w,
+                d.model.label(),
+                Status::Warn,
+            )
+            .note("Il risultato è un'estrapolazione: prendilo come ordine di grandezza."),
+        );
+    }
+    if s.env == Environment::LineOfSight && s.distance >= 50.0 {
+        let r1 = propagation::fresnel_radius(s.f, s.distance / 2.0, s.distance / 2.0);
+        let need = 0.6 * r1 + propagation::earth_bulge(s.distance);
+        let have = s.ht.min(s.hr);
+        v.push(
+            Check::new(
+                1,
+                "Zona di Fresnel libera al 60 % a metà percorso",
+                format!("antenne a {} m", num(have, 1)),
+                format!(
+                    "≥ {} m (r₁ = {} m, curvatura {} m)",
+                    num(need, 1),
+                    num(r1, 1),
+                    num(propagation::earth_bulge(s.distance), 1)
+                ),
+                "ITU-R P.530",
+                if have >= need {
+                    Status::Ok
+                } else {
+                    Status::Warn
+                },
+            )
+            .note(
+                "Con il terreno dentro l'ellissoide di Fresnel il raggio riflesso toglie \
+                 potenza: alza le antenne o conta qualche dB in più di perdita.",
+            ),
+        );
+    }
+    v.push(Check::new(
+        1,
+        "Margine di evanescenza",
+        format!("{} dB", num(d.fade_margin, 1)),
+        format!(
+            "{} % del tempo, ombra σ = {} dB, echi {}",
+            num(s.availability * 100.0, 1),
+            num(s.env.shadow_db(), 0),
+            s.env.fading().label()
+        ),
+        "modello lognormale composto",
+        Status::Ok,
+    ));
+
+    // ---- 2 Modulazione ----
+    let faded_snr = d.snr - d.fade_margin - d.impl_loss;
+    if analog {
+        v.push(
+            Check::new(
+                2,
+                "SNR in uscita al limite dell'evanescenza",
+                format!("γ = {} dB", num(d.ebn0 - d.fade_margin - d.impl_loss, 1)),
+                format!(
+                    "≥ {} dB per {} dB d'uscita",
+                    num(d.ebn0_req, 1),
+                    num(s.snr_out_db, 0)
+                ),
+                "SNR del demodulatore",
+                if d.link_margin >= 0.0 {
+                    Status::Ok
+                } else {
+                    Status::Fail
+                },
+            )
+            .note("Sotto la soglia la FM crolla: servono più segnale o meno rumore."),
+        );
+        if let Modulation::Analog(a, w) = mode.modulation {
+            if let Some(th) = a.threshold_gamma_db() {
+                let g = d.ebn0 - d.fade_margin - d.impl_loss;
+                v.push(
+                    Check::new(
+                        2,
+                        "Sopra la soglia della FM",
+                        format!("γ = {} dB", num(g, 1)),
+                        format!(
+                            "≥ {} dB (CNR 10 dB in {})",
+                            num(th, 1),
+                            crate::freq(a.bandwidth(w))
+                        ),
+                        "soglia del discriminatore",
+                        if g >= th { Status::Ok } else { Status::Warn },
+                    )
+                    .note("Vicino alla soglia si sentono i 'clic' e il fruscio cresce di colpo."),
+                );
+            }
+        }
+    } else {
+        v.push(
+            Check::new(
+                2,
+                "Eb/N0 al limite dell'evanescenza",
+                format!("{} dB", num(d.ebn0 - d.fade_margin - d.impl_loss, 1)),
+                format!("≥ {} dB per BER {}", num(d.ebn0_req, 1), sci(s.ber)),
+                "curva BER della modulazione",
+                if d.link_margin >= 0.0 {
+                    Status::Ok
+                } else {
+                    Status::Fail
+                },
+            )
+            .note("Il ricevitore sbaglia troppi bit: guarda il bilancio per recuperare dB."),
+        );
+        v.push(
+            Check::new(
+                2,
+                "Bit rate sotto la capacità di Shannon",
+                rate(mode.rate),
+                format!("C = {}", rate(d.capacity)),
+                "teorema di Shannon-Hartley",
+                if mode.rate <= d.capacity {
+                    Status::Ok
+                } else {
+                    Status::Fail
+                },
+            )
+            .note(
+                "Nessun codice può trasmettere senza errori sopra C = B·log₂(1 + SNR) con \
+                 l'SNR del caso peggiore.",
+            ),
+        );
+        let _ = faded_snr;
+        if let Modulation::Digital(m) = mode.modulation {
+            if m.needs_linear_pa() && c.tx_fem.is_some() {
+                v.push(
+                    Check::new(
+                        2,
+                        "PA lineare per una modulazione d'ampiezza",
+                        format!("{} dB sotto la saturazione", num(m.pa_backoff_db(), 1)),
+                        "back-off consigliato",
+                        "buona pratica (EVM)",
+                        Status::Ok,
+                    )
+                    .note("La potenza del PA è già stata ridotta del back-off."),
+                );
+            }
+        }
+    }
+    if let (Some(t), Some(dc)) = (d.time_on_air, st.duty_cycle) {
+        let per_hour = 3600.0 * dc / t;
+        v.push(
+            Check::new(
+                2,
+                format!(
+                    "Messaggi all'ora con il ciclo di lavoro ({} byte)",
+                    s.payload
+                ),
+                format!("{} ms in aria", num(t * 1000.0, 0)),
+                format!("≤ {} messaggi/h", num(per_hour.floor(), 0)),
+                st.regulation,
+                if per_hour >= 4.0 {
+                    Status::Ok
+                } else {
+                    Status::Warn
+                },
+            )
+            .note("Con un SF più basso il pacchetto dura meno, ma la portata scende."),
+        );
+    }
+
+    // ---- 3 Componenti ----
+    for slot in Slot::ALL {
+        let Some(i) = slot.get(c) else { continue };
+        let p = part(i);
+        if !p.covers(s.f) {
+            v.push(
+                Check::new(
+                    3,
+                    format!("{}: banda", p.pn),
+                    crate::freq(s.f),
+                    format!("{} – {}", crate::freq(p.f_lo), crate::freq(p.f_hi)),
+                    p.source,
+                    Status::Fail,
+                )
+                .note("Il componente non lavora a questa frequenza."),
+            );
+        }
+        if !p.supply_ok(s.vdd) {
+            v.push(
+                Check::new(
+                    3,
+                    format!("{}: alimentazione", p.pn),
+                    format!("{} V", num(s.vdd, 1)),
+                    format!("{} – {} V", num(p.vdd.0, 1), num(p.vdd.1, 1)),
+                    p.source,
+                    Status::Fail,
+                )
+                .note("Serve un regolatore (LDO o DC/DC) per questo componente."),
+            );
+        }
+        if p.balanced && p.kind == Kind::Radio {
+            v.push(
+                Check::new(
+                    3,
+                    format!("{}: uscita differenziale", p.pn),
+                    "bilanciata",
+                    "antenna sbilanciata a 50 Ω",
+                    p.source,
+                    Status::Warn,
+                )
+                .note(
+                    "Tra la radio e il resto della catena va il balun (o la rete discreta \
+                     del progetto di riferimento del costruttore).",
+                ),
+            );
+        }
+    }
+    let rx = part(c.rx_radio);
+    if rx.sensitivity(mode.id).is_none() && st.id != "custom" {
+        v.push(
+            Check::new(
+                3,
+                format!("{}: supporta {}", rx.pn, mode.name),
+                "no",
+                "sì",
+                rx.source,
+                Status::Fail,
+            )
+            .note("Scegli una radio che riceva questo modo."),
+        );
+    }
+    if !part(c.tx_radio).supports(st.id, mode.id) {
+        v.push(Check::new(
+            3,
+            format!("{}: trasmette {}", part(c.tx_radio).pn, st.name),
+            "no",
+            "sì",
+            part(c.tx_radio).source,
+            Status::Fail,
+        ));
+    }
+    let (lna, radio_in) = overload(s, c, d.strongest);
+    if let (Some((p_in, ip1)), Some(l)) = (lna, c.rx_lna.map(part)) {
+        v.push(
+            Check::new(
+                3,
+                format!(
+                    "{}: segnale più forte (a {})",
+                    l.pn,
+                    distance(s.min_distance)
+                ),
+                dbm(p_in),
+                format!("< {} dBm (P1dB in ingresso)", signed(ip1, 1)),
+                l.source,
+                if p_in < ip1 - 3.0 {
+                    Status::Ok
+                } else if p_in < ip1 {
+                    Status::Warn
+                } else {
+                    Status::Fail
+                },
+            )
+            .note("L'LNA va in compressione: segnale deformato e guadagno che crolla."),
+        );
+    }
+    v.push(
+        Check::new(
+            3,
+            format!("{}: livello massimo in ingresso", rx.pn),
+            dbm(radio_in.0),
+            format!("≤ {} dBm", signed(radio_in.1, 0)),
+            rx.source,
+            if radio_in.0 <= radio_in.1 {
+                Status::Ok
+            } else {
+                Status::Warn
+            },
+        )
+        .note(
+            "Con i nodi vicini il ricevitore si satura: meno guadagno davanti, controllo \
+             automatico del guadagno o potenza ridotta in trasmissione.",
+        ),
+    );
+    if c.rx_lna.is_some() && c.rx_filter.is_none() {
+        v.push(
+            Check::new(
+                3,
+                "Filtro davanti all'LNA",
+                "assente",
+                "consigliato",
+                "buona pratica di coesistenza",
+                Status::Warn,
+            )
+            .note(
+                "Senza filtro l'LNA amplifica anche i trasmettitori fuori banda (LTE, Wi-Fi, \
+                 telefoni) e si satura. Il filtro aggiunge la sua perdita alla cifra di \
+                 rumore: è il prezzo dell'immunità.",
+            ),
+        );
+    }
+    let want_dir = s.antennas == AntennaPref::Directional;
+    for (i, who) in [(c.tx_ant, "A"), (c.rx_ant, "B")] {
+        let a = part(i);
+        if s.antennas == AntennaPref::Omni && a.directional {
+            v.push(
+                Check::new(
+                    3,
+                    format!("Antenna di {who} omnidirezionale"),
+                    format!("direttiva, {}°", num(a.beamwidth_deg, 0)),
+                    "omnidirezionale",
+                    "requisito",
+                    Status::Warn,
+                )
+                .note("Una direttiva va puntata e copre solo il suo spicchio."),
+            );
+        }
+        if want_dir && !a.directional {
+            v.push(
+                Check::new(
+                    3,
+                    format!("Antenna di {who} direttiva"),
+                    "omnidirezionale",
+                    "direttiva",
+                    "requisito",
+                    Status::Warn,
+                )
+                .note("Un'omnidirezionale raccoglie anche i disturbi da ogni lato."),
+            );
+        }
+    }
+    if st.integral_antenna {
+        v.push(
+            Check::new(
+                3,
+                "Antenna integrata nell'apparato",
+                part(c.tx_ant).pn,
+                "non sostituibile",
+                st.regulation,
+                if part(c.tx_ant).pn.contains("integrata") {
+                    Status::Ok
+                } else {
+                    Status::Warn
+                },
+            )
+            .note("La norma vieta antenne esterne o staccabili."),
+        );
+    }
+
+    // ---- 4 Bilancio ----
+    v.push(
+        Check::new(
+            4,
+            "Potenza irradiata (EIRP)",
+            dbm(d.eirp),
+            format!("≤ {}", dbm(st.eirp_max_dbm)),
+            st.regulation,
+            if d.eirp <= st.eirp_max_dbm + 1e-6 {
+                Status::Ok
+            } else {
+                Status::Fail
+            },
+        )
+        .note(match d.eirp_unlimited {
+            Some(e) => format!(
+                "Alla massima potenza l'EIRP sarebbe {}: la radio va impostata più bassa.",
+                dbm(e)
+            ),
+            None => String::new(),
+        }),
+    );
+    if let Some(e) = d.eirp_unlimited {
+        v.push(
+            Check::new(
+                4,
+                "Potenza ridotta per stare nel limite",
+                format!("−{} dB", num(e - d.eirp, 1)),
+                "impostazione del registro di potenza",
+                st.regulation,
+                Status::Ok,
+            )
+            .note(
+                "Il guadagno d'antenna in trasmissione conta nell'EIRP: un'antenna più \
+                 grande non fa arrivare più lontano se il limite è già raggiunto. In \
+                 ricezione invece è guadagno pulito.",
+            ),
+        );
+    }
+    v.push(
+        Check::new(
+            4,
+            "Margine del collegamento (oltre l'evanescenza)",
+            format!("{} dB", signed(d.link_margin, 1)),
+            "≥ 0 dB (meglio ≥ 3)",
+            "bilancio di collegamento",
+            if d.link_margin >= 3.0 {
+                Status::Ok
+            } else if d.link_margin >= 0.0 {
+                Status::Warn
+            } else {
+                Status::Fail
+            },
+        )
+        .note(
+            "Recupera dB con antenne più direttive, un LNA a basso rumore vicino \
+             all'antenna, un modo più lento o più potenza (entro il limite).",
+        ),
+    );
+    v.push(Check::new(
+        4,
+        "Portata con questo margine",
+        distance(d.max_range),
+        format!("≥ {}", distance(s.distance)),
+        d.model.label(),
+        if d.max_range >= s.distance {
+            Status::Ok
+        } else {
+            Status::Fail
+        },
+    ));
+
+    // ---- 5 Sistema ----
+    v.push(
+        Check::new(
+            5,
+            "Impedenza lungo la catena",
+            "50 Ω",
+            format!(
+                "ROS antenne {}:1 e {}:1",
+                num(part(c.tx_ant).vswr, 1),
+                num(part(c.rx_ant).vswr, 1)
+            ),
+            "adattamento",
+            if part(c.tx_ant).vswr <= 2.0 && part(c.rx_ant).vswr <= 2.0 {
+                Status::Ok
+            } else {
+                Status::Warn
+            },
+        )
+        .note(
+            "Con un ROS alto si perde potenza: rete d'adattamento sull'antenna (carta di Smith).",
+        ),
+    );
+    if let Some(ip3) = d.cascade.iip3_dbm {
+        v.push(Check::new(
+            5,
+            "Dinamica libera da spurie (SFDR)",
+            format!("{} dB", num(cascade::sfdr_db(ip3, d.noise_floor), 0)),
+            format!("IIP3 della catena {} dBm", signed(ip3, 1)),
+            "2/3·(IIP3 − rumore)",
+            Status::Ok,
+        ));
+    }
+    v
+}
+
+/// Una BER scritta come 10⁻⁵ quando è una potenza di dieci, altrimenti 2·10⁻⁴.
+pub fn sci(x: f64) -> String {
+    let e = x.log10().floor();
+    let m = x / 10f64.powf(e);
+    let sup = |n: i32| -> String {
+        let digits = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+        let mut s = String::new();
+        if n < 0 {
+            s.push('⁻');
+        }
+        for ch in n.abs().to_string().chars() {
+            s.push(digits[ch.to_digit(10).unwrap_or(0) as usize]);
+        }
+        s
+    };
+    if (m - 1.0).abs() < 1e-6 {
+        format!("10{}", sup(e as i32))
+    } else {
+        format!("{}·10{}", num(m, 0), sup(e as i32))
+    }
+}
+
+/// Il costo di una parte nella ricerca automatica: più è complicata o ingombrante, più
+/// costa. Si sceglie la catena più semplice che chiude il collegamento.
+fn cost(slot: Slot, p: &Part, s: &Specs) -> f64 {
+    let mut c = match p.kind {
+        Kind::Radio => 0.0,
+        Kind::Fem => 3.0,
+        Kind::Lna => 2.0,
+        Kind::Filter => 1.0,
+        Kind::Antenna => {
+            if p.gain_dbi <= 2.5 {
+                0.0
+            } else if p.gain_dbi <= 8.5 {
+                1.0
+            } else if p.gain_dbi <= 15.5 {
+                2.0
+            } else {
+                3.0
+            }
+        }
+    };
+    if !p.supply_ok(s.vdd) {
+        c += 20.0;
+    }
+    if p.kind == Kind::Antenna {
+        match s.antennas {
+            AntennaPref::Omni if p.directional => c += 10.0,
+            AntennaPref::Directional if !p.directional => c += 2.5,
+            _ => {}
+        }
+        if s.standard().integral_antenna && !p.pn.contains("integrata") {
+            c += 10.0;
+        }
+    }
+    let _ = slot;
+    c
+}
+
+/// Sceglie le parti: tra le catene possibili, la più semplice con almeno 3 dB di
+/// margine; se nessuna ci arriva, quella con il margine più alto. I posti fissati da
+/// `fixed` restano come sono.
+pub fn propose(s: &Specs, fixed: &dyn Fn(Slot) -> Pick) -> Option<Chain> {
+    let opts = |slot: Slot| -> Vec<Option<usize>> {
+        match fixed(slot) {
+            Pick::Part(i) => vec![Some(i)],
+            Pick::None => vec![None],
+            Pick::Auto => {
+                let all = slot.candidates(s);
+                // Le parti che non vanno con l'alimentazione restano solo se non c'è altro.
+                let powered: Vec<usize> = all
+                    .iter()
+                    .copied()
+                    .filter(|&i| part(i).supply_ok(s.vdd))
+                    .collect();
+                let list = if powered.is_empty() && !slot.optional() {
+                    all
+                } else {
+                    powered
+                };
+                let mut v: Vec<Option<usize>> = list.into_iter().map(Some).collect();
+                if slot.optional() {
+                    v.insert(0, None);
+                }
+                // In trasmissione il filtro serve per le armoniche del PA: la ricerca
+                // non lo aggiunge da sola.
+                if slot == Slot::TxFilter {
+                    v.truncate(1);
+                }
+                v
+            }
+        }
+    };
+    let tx_radios = opts(Slot::TxRadio);
+    let rx_radios = opts(Slot::RxRadio);
+    let fems = opts(Slot::TxFem);
+    let tx_filters = opts(Slot::TxFilter);
+    let tx_ants = opts(Slot::TxAnt);
+    let rx_ants = opts(Slot::RxAnt);
+    let rx_filters = opts(Slot::RxFilter);
+    let lnas = opts(Slot::RxLna);
+    if tx_radios.is_empty() || rx_radios.is_empty() || tx_ants.is_empty() || rx_ants.is_empty() {
+        return None;
+    }
+
+    let mut best: Option<(bool, f64, f64, Chain)> = None; // (chiude, costo, margine)
+    for (ti, tr) in tx_radios.iter().flatten().enumerate() {
+        for (ri, rr) in rx_radios.iter().flatten().enumerate() {
+            // Se la stessa radio fa entrambi i versi, i nodi sono uguali.
+            let same = part(*tr).can_rx() && rx_radios.contains(&Some(*tr));
+            if same && rr != tr && fixed(Slot::RxRadio) == Pick::Auto {
+                continue;
+            }
+            let radio_cost = (ti + ri) as f64 * 0.6
+                + cost(Slot::TxRadio, part(*tr), s)
+                + cost(Slot::RxRadio, part(*rr), s);
+            for fem in &fems {
+                for tf in &tx_filters {
+                    for ta in tx_ants.iter().flatten() {
+                        for ra in rx_ants.iter().flatten() {
+                            for lna in &lnas {
+                                for rf in &rx_filters {
+                                    let c = Chain {
+                                        tx_radio: *tr,
+                                        tx_fem: *fem,
+                                        tx_filter: *tf,
+                                        tx_ant: *ta,
+                                        rx_ant: *ra,
+                                        rx_filter: *rf,
+                                        rx_lna: *lna,
+                                        rx_radio: *rr,
+                                    };
+                                    let k = core(s, &c);
+                                    let margin = k.p_rx - k.sensitivity - s.fade_margin();
+                                    let (lna_in, radio_in) = overload(s, &c, k.strongest);
+                                    let overloaded = lna_in.is_some_and(|(p, ip1)| p >= ip1);
+                                    let mut total = radio_cost
+                                        + fem.map(|i| cost(Slot::TxFem, part(i), s)).unwrap_or(0.0)
+                                        + tf.map(|i| cost(Slot::TxFilter, part(i), s))
+                                            .unwrap_or(0.0)
+                                        + cost(Slot::TxAnt, part(*ta), s)
+                                        + cost(Slot::RxAnt, part(*ra), s)
+                                        + lna.map(|i| cost(Slot::RxLna, part(i), s)).unwrap_or(0.0)
+                                        + rf.map(|i| cost(Slot::RxFilter, part(i), s))
+                                            .unwrap_or(0.0);
+                                    if lna.is_some() && rf.is_none() {
+                                        total += 1.5;
+                                    }
+                                    if overloaded {
+                                        total += 8.0;
+                                    }
+                                    if radio_in.0 > radio_in.1 {
+                                        total += 1.0;
+                                    }
+                                    let closes = margin >= 3.0;
+                                    let better = match &best {
+                                        None => true,
+                                        Some((bc, bcost, bm, _)) => {
+                                            if closes != *bc {
+                                                closes
+                                            } else if closes {
+                                                total < *bcost - 1e-9
+                                                    || ((total - *bcost).abs() < 1e-9
+                                                        && margin > *bm)
+                                            } else {
+                                                margin > *bm + 1e-9
+                                                    || ((margin - *bm).abs() < 1e-9
+                                                        && total < *bcost)
+                                            }
+                                        }
+                                    };
+                                    if better {
+                                        best = Some((closes, total, margin, c));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    best.map(|b| b.3)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn auto(_: Slot) -> Pick {
+        Pick::Auto
+    }
+
+    #[test]
+    fn ogni_esempio_trova_una_catena_che_chiude() {
+        for sc in scenarios() {
+            let c = propose(&sc.specs, &auto).unwrap_or_else(|| panic!("{}", sc.name));
+            let d = evaluate(&sc.specs, &c);
+            assert!(
+                d.link_margin >= 0.0,
+                "{}: margine {:.1} dB",
+                sc.name,
+                d.link_margin
+            );
+            assert!(
+                d.eirp <= sc.specs.standard().eirp_max_dbm + 1e-6,
+                "{}: EIRP {:.1}",
+                sc.name,
+                d.eirp
+            );
+            assert!(
+                !d.checks.iter().any(|c| c.status == Status::Fail),
+                "{}: {:?}",
+                sc.name,
+                d.checks
+                    .iter()
+                    .filter(|c| c.status == Status::Fail)
+                    .map(|c| &c.what)
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn senza_front_end_la_sensibilità_è_quella_del_datasheet() {
+        let s = Specs::default();
+        let i = parts::find("nRF52840").unwrap();
+        let a = parts::find("2450AT18A100").unwrap();
+        let c = Chain {
+            tx_radio: i,
+            tx_fem: None,
+            tx_filter: None,
+            tx_ant: a,
+            rx_ant: a,
+            rx_filter: None,
+            rx_lna: None,
+            rx_radio: i,
+        };
+        let mut s0 = s.clone();
+        s0.cable_db = 0.0;
+        // Alla BER di riferimento e senza disadattamento torna il datasheet: qui il ROS 2
+        // dell'antenna chip aggiunge 0,51 dB.
+        let d = evaluate(&s0, &c);
+        let expected = -95.0 + cascade::mismatch_loss_db(2.0);
+        assert!((d.sensitivity - expected).abs() < 0.05, "{}", d.sensitivity);
+    }
+
+    #[test]
+    fn l_lna_migliora_la_sensibilità() {
+        let mut s = scenarios()[2].specs.clone();
+        s.cable_db = 1.0;
+        let sx = parts::find("SX1262").unwrap();
+        let ant = parts::find("Stilo λ/4 868 MHz con SMA").unwrap();
+        let mut c = Chain {
+            tx_radio: sx,
+            tx_fem: None,
+            tx_filter: None,
+            tx_ant: ant,
+            rx_ant: ant,
+            rx_filter: None,
+            rx_lna: None,
+            rx_radio: sx,
+        };
+        let a = evaluate(&s, &c).sensitivity;
+        c.rx_lna = parts::find("PSA4-5043+");
+        let b = evaluate(&s, &c).sensitivity;
+        assert!(b < a - 4.0, "{a} → {b}");
+    }
+
+    #[test]
+    fn il_limite_di_eirp_riduce_la_potenza() {
+        let s = scenarios()[3].specs.clone();
+        let c = propose(&s, &auto).unwrap();
+        let d = evaluate(&s, &c);
+        assert!(d.eirp_unlimited.is_some());
+        assert!((d.eirp - 30.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sci_formato() {
+        assert_eq!(sci(1e-5), "10⁻⁵");
+        assert_eq!(sci(2e-4), "2·10⁻⁴");
+    }
+}
+
+#[cfg(test)]
+mod dump {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn stampa() {
+        for sc in scenarios() {
+            let c = propose(&sc.specs, &|_| Pick::Auto).unwrap();
+            let d = evaluate(&sc.specs, &c);
+            println!("== {}", sc.name);
+            for slot in Slot::ALL {
+                if let Some(i) = slot.get(&c) {
+                    println!("  {:?}: {}", slot, PARTS[i]);
+                }
+            }
+            println!(
+                "  eirp {:.1} PL {:.1} fade {:.1} prx {:.1} sens {:.1} (radio {:.1}, IL {:.1}, NF {:.2}) snr {:.1} req {:.1} margin {:.1} range {:.0} C {:.0}",
+                d.eirp, d.path_loss, d.fade_margin, d.p_rx, d.sensitivity, d.sens_radio, d.impl_loss, d.cascade.nf_db, d.snr, d.snr_req, d.link_margin, d.max_range, d.capacity
+            );
+            for ch in &d.checks {
+                if ch.status != Status::Ok {
+                    println!(
+                        "  [{:?}] {} {} / {}",
+                        ch.status, ch.what, ch.value, ch.limit
+                    );
+                }
+            }
+        }
+    }
+}

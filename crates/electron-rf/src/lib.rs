@@ -12,13 +12,21 @@
 //!   più vicini delle serie di componenti in commercio;
 //! - [`twoport`]: parametri S e di rumore di un transistor: stabilità, guadagni, cerchi;
 //! - [`touchstone`]: lettura dei file .s1p e .s2p dei costruttori;
-//! - [`equivalent`]: il circuito RLC equivalente di un'impedanza attorno a una frequenza.
+//! - [`equivalent`]: il circuito RLC equivalente di un'impedanza attorno a una frequenza;
+//! - [`propagation`]: attenuazione del percorso (Friis, due raggi, interni, Hata), zona di
+//!   Fresnel e margini di evanescenza;
+//! - [`modulation`]: BER delle modulazioni digitali, SNR delle analogiche, capacità di
+//!   Shannon;
+//! - [`cascade`]: guadagno, cifra di rumore e IIP3 di una catena (formula di Friis).
 
 pub mod antenna;
+pub mod cascade;
 mod complex;
 pub mod equivalent;
 pub mod matching;
+pub mod modulation;
 pub mod network;
+pub mod propagation;
 pub mod smith;
 pub mod spectrum;
 pub mod touchstone;
