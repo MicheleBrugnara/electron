@@ -60,6 +60,35 @@ pub fn shannon() -> Msg {
     Msg::Wireless(wireless::Msg::View(wireless::ModView::Shannon))
 }
 
+/// Per le schermate: la costellazione.
+pub fn constellation() -> Msg {
+    Msg::Wireless(wireless::Msg::View(wireless::ModView::Constellation))
+}
+
+/// Per le schermate: la nuvola al limite richiesto.
+pub fn cloud_at_limit() -> Msg {
+    Msg::Wireless(wireless::Msg::CloudAtLimit(true))
+}
+
+/// Per le schermate: il profilo del terreno (`true`) o le curve d'attenuazione.
+pub fn profile_view(on: bool) -> Msg {
+    Msg::Wireless(wireless::Msg::ProfileView(on))
+}
+
+/// Per le schermate: un profilo GPX o KML letto dal disco.
+pub fn profile_file(path: &str) -> Msg {
+    let r = std::fs::read_to_string(path)
+        .map(|t| {
+            let name = std::path::Path::new(path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (name, t)
+        })
+        .map_err(|e| e.to_string());
+    Msg::Wireless(wireless::Msg::ProfileLoaded(r))
+}
+
 /// Per le schermate: l'esempio `n`.
 pub fn scenario(n: usize) -> Msg {
     let k = electron_guide::wireless::scenarios().len();
@@ -71,9 +100,12 @@ impl GuideState {
         self.procedure.unwrap_or(Procedure::Wireless)
     }
 
-    pub fn update(&mut self, msg: Msg) {
+    pub fn update(&mut self, msg: Msg) -> iced::Task<Message> {
         match msg {
-            Msg::Procedure(p) => self.procedure = Some(p),
+            Msg::Procedure(p) => {
+                self.procedure = Some(p);
+                iced::Task::none()
+            }
             Msg::Wireless(m) => self.wireless.update(m),
         }
     }

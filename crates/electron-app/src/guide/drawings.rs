@@ -1381,3 +1381,310 @@ impl canvas::Program<Message> for Sketch {
 }
 
 crate::paintable!(Sketch, ());
+
+// ======================================================================================
+// Costellazione
+// ======================================================================================
+
+/// La costellazione di una modulazione: i punti ideali, le soglie di decisione e la
+/// nuvola dei simboli ricevuti con il rumore del collegamento.
+pub struct Constellation {
+    /// I punti ideali, con energia media 1.
+    pub points: Vec<(f64, f64)>,
+    /// I simboli ricevuti (punto ideale più rumore) e se sono stati decisi giusti.
+    pub received: Vec<(f64, f64, bool)>,
+    pub header: String,
+    /// Le etichette degli assi (I e Q, o i due toni della FSK).
+    pub axes: (String, String),
+    /// Una riga di riepilogo in basso (Es/N0, simboli sbagliati).
+    pub footer: String,
+    /// Se le soglie di decisione sono a griglia (QAM, ASK) invece che a settori (PSK).
+    pub grid: bool,
+}
+
+/// I punti ideali, se le soglie sono a griglia e se gli assi sono i due toni della FSK.
+type Ideal = (Vec<(f64, f64)>, bool, bool);
+
+/// Un generatore pseudocasuale fisso (xorshift), perché la nuvola non tremi a ogni
+/// ridisegno.
+struct Rng(u64);
+
+impl Rng {
+    fn uniform(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        ((self.0 >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+    }
+
+    /// Una coppia gaussiana (Box–Muller).
+    fn gauss(&mut self) -> (f64, f64) {
+        let (u, v) = (self.uniform(), self.uniform());
+        let r = (-2.0 * u.ln()).sqrt();
+        let a = std::f64::consts::TAU * v;
+        (r * a.cos(), r * a.sin())
+    }
+}
+
+impl Constellation {
+    /// I punti ideali di una modulazione, con energia media per simbolo 1. `None` per
+    /// le modulazioni che non stanno su un piano (M segnali ortogonali con M > 2).
+    pub fn ideal(d: electron_rf::modulation::Digital) -> Option<Ideal> {
+        use electron_rf::modulation::Digital as D;
+        // (punti, griglia, assi FSK)
+        let psk = |m: u32| -> Vec<(f64, f64)> {
+            let off = if m == 4 {
+                std::f64::consts::FRAC_PI_4
+            } else {
+                0.0
+            };
+            (0..m)
+                .map(|k| {
+                    let a = off + std::f64::consts::TAU * k as f64 / m as f64;
+                    (a.cos(), a.sin())
+                })
+                .collect()
+        };
+        let qam = |m: u32| -> Vec<(f64, f64)> {
+            let n = (m as f64).sqrt().round() as i32;
+            let mut v = Vec::new();
+            for i in 0..n {
+                for q in 0..n {
+                    v.push(((2 * i - n + 1) as f64, (2 * q - n + 1) as f64));
+                }
+            }
+            let e = v.iter().map(|p| p.0 * p.0 + p.1 * p.1).sum::<f64>() / v.len() as f64;
+            v.into_iter()
+                .map(|p| (p.0 / e.sqrt(), p.1 / e.sqrt()))
+                .collect()
+        };
+        Some(match d {
+            D::Bpsk | D::Dbpsk | D::Ofdm(2) => (vec![(-1.0, 0.0), (1.0, 0.0)], true, false),
+            D::Qpsk | D::Ofdm(4) => (psk(4), true, false),
+            D::Psk(m) => (psk(m), false, false),
+            D::Qam(m) | D::Ofdm(m) => (qam(m), true, false),
+            // OOK: spento e acceso, con energia media 1.
+            D::Ook => (vec![(0.0, 0.0), (2f64.sqrt(), 0.0)], true, false),
+            // FSK: due segnali ortogonali, uno per asse.
+            D::Fsk | D::Gfsk => (vec![(1.0, 0.0), (0.0, 1.0)], false, true),
+            D::Orthogonal(_) => return None,
+        })
+    }
+
+    /// La costellazione con il rumore di un collegamento a `es_n0_db` (Es/N0 in dB).
+    pub fn new(d: electron_rf::modulation::Digital, es_n0_db: f64, header: String) -> Option<Self> {
+        let (points, grid, fsk) = Self::ideal(d)?;
+        let es_n0 = 10f64.powf(es_n0_db / 10.0);
+        // Energia media 1: N0 = 1/(Es/N0), σ² = N0/2 per dimensione.
+        let sigma = (0.5 / es_n0).sqrt();
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        let n = 2400;
+        let mut received = Vec::with_capacity(n);
+        let mut wrong = 0;
+        for k in 0..n {
+            let i = k % points.len();
+            let (gx, gy) = rng.gauss();
+            let p = (points[i].0 + sigma * gx, points[i].1 + sigma * gy);
+            let best = points
+                .iter()
+                .enumerate()
+                .min_by(|a, b| {
+                    let da = (a.1 .0 - p.0).powi(2) + (a.1 .1 - p.1).powi(2);
+                    let db = (b.1 .0 - p.0).powi(2) + (b.1 .1 - p.1).powi(2);
+                    da.total_cmp(&db)
+                })
+                .map(|(j, _)| j)
+                .unwrap_or(i);
+            let ok = best == i;
+            if !ok {
+                wrong += 1;
+            }
+            received.push((p.0, p.1, ok));
+        }
+        let footer = format!(
+            "Es/N0 = {} dB · {} simboli su {} decisi sbagliati prima della correzione d'errore",
+            crate::power::num(es_n0_db, 1),
+            wrong,
+            n
+        );
+        let axes = if fsk {
+            ("tono 1".to_string(), "tono 2".to_string())
+        } else {
+            ("I (in fase)".to_string(), "Q (in quadratura)".to_string())
+        };
+        Some(Constellation {
+            points,
+            received,
+            header,
+            axes,
+            footer,
+            grid,
+        })
+    }
+
+    pub fn paint<S: Surface>(
+        &self,
+        f: &mut S,
+        _state: &(),
+        theme: &Theme,
+        bounds: Rectangle,
+        _cursor: Cursor,
+    ) {
+        f.fill_rectangle(Point::ORIGIN, bounds.size(), theme::SCREEN_BG);
+        let top = 34.0;
+        let bottom = 30.0;
+        let side = (bounds.height - top - bottom)
+            .min(bounds.width - 40.0)
+            .max(50.0);
+        let cx = bounds.width / 2.0;
+        let cy = top + side / 2.0;
+        let extent = self
+            .points
+            .iter()
+            .map(|p| p.0.abs().max(p.1.abs()))
+            .fold(0.0, f64::max)
+            .max(0.5)
+            * 1.45;
+        let k = side as f64 / 2.0 / extent;
+        let at = |x: f64, y: f64| Point::new(cx + (x * k) as f32, cy - (y * k) as f32);
+        let grid_c = Color::from_rgba(1.0, 1.0, 1.0, 0.07);
+        let axis_c = Color::from_rgba(1.0, 1.0, 1.0, 0.3);
+        // Riquadro e assi.
+        f.stroke(
+            &Path::rectangle(
+                Point::new(cx - side / 2.0, cy - side / 2.0),
+                Size::new(side, side),
+            ),
+            stroke(grid_c, 1.0),
+        );
+        f.stroke(
+            &Path::line(at(-extent, 0.0), at(extent, 0.0)),
+            stroke(axis_c, 1.0),
+        );
+        f.stroke(
+            &Path::line(at(0.0, -extent), at(0.0, extent)),
+            stroke(axis_c, 1.0),
+        );
+        // Soglie di decisione: a metà tra i punti vicini (griglia) o tra i settori (PSK).
+        let soglia = Color::from_rgba(0.98, 0.75, 0.2, 0.35);
+        if self.grid {
+            let mut xs: Vec<f64> = self.points.iter().map(|p| p.0).collect();
+            let mut ys: Vec<f64> = self.points.iter().map(|p| p.1).collect();
+            for v in [&mut xs, &mut ys] {
+                v.sort_by(f64::total_cmp);
+                v.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+            }
+            for w in xs.windows(2) {
+                let x = (w[0] + w[1]) / 2.0;
+                f.stroke(
+                    &Path::line(at(x, -extent), at(x, extent)),
+                    dashed(soglia, 1.0),
+                );
+            }
+            for w in ys.windows(2) {
+                let y = (w[0] + w[1]) / 2.0;
+                f.stroke(
+                    &Path::line(at(-extent, y), at(extent, y)),
+                    dashed(soglia, 1.0),
+                );
+            }
+        } else {
+            let n = self.points.len();
+            for j in 0..n {
+                let (a, b) = (self.points[j], self.points[(j + 1) % n]);
+                let ang = ((a.1 + b.1) / 2.0).atan2((a.0 + b.0) / 2.0);
+                if n == 2 {
+                    // FSK: la soglia è la bisettrice.
+                    f.stroke(
+                        &Path::line(at(-extent, -extent), at(extent, extent)),
+                        dashed(soglia, 1.0),
+                    );
+                    break;
+                }
+                f.stroke(
+                    &Path::line(
+                        at(0.0, 0.0),
+                        at(extent * 1.5 * ang.cos(), extent * 1.5 * ang.sin()),
+                    ),
+                    dashed(soglia, 1.0),
+                );
+            }
+        }
+        // La nuvola dei simboli ricevuti.
+        let ok_c = Color::from_rgba(0.36, 0.62, 1.0, 0.35);
+        let bad_c = Color::from_rgba(0.97, 0.45, 0.45, 0.8);
+        let half = (extent * 1.02) as f32;
+        for &(x, y, ok) in &self.received {
+            if x.abs() as f32 > half || y.abs() as f32 > half {
+                continue;
+            }
+            f.fill_rectangle(
+                at(x, y) - iced::Vector::new(1.0, 1.0),
+                Size::new(2.2, 2.2),
+                if ok { ok_c } else { bad_c },
+            );
+        }
+        // I punti ideali.
+        for &(x, y) in &self.points {
+            f.fill(&Path::circle(at(x, y), 4.0), Color::WHITE);
+            f.stroke(&Path::circle(at(x, y), 4.0), stroke(theme::SCREEN_BG, 1.0));
+        }
+        let text_c = theme::SCREEN_TEXT;
+        txt(
+            f,
+            &self.header,
+            Point::new(14.0, 16.0),
+            text_c,
+            12.0,
+            theme::SANS_MEDIUM,
+            A::Left,
+        );
+        txt(
+            f,
+            &self.axes.0,
+            Point::new(cx + side / 2.0 - 4.0, cy - 10.0),
+            Color { a: 0.7, ..text_c },
+            10.5,
+            theme::MONO,
+            A::Right,
+        );
+        txt(
+            f,
+            &self.axes.1,
+            Point::new(cx + 6.0, cy - side / 2.0 + 10.0),
+            Color { a: 0.7, ..text_c },
+            10.5,
+            theme::MONO,
+            A::Left,
+        );
+        txt(
+            f,
+            &self.footer,
+            Point::new(cx, bounds.height - 14.0),
+            Color { a: 0.85, ..text_c },
+            11.0,
+            theme::SANS,
+            A::Center,
+        );
+        let _ = ink(theme, text_c);
+    }
+}
+
+impl canvas::Program<Message> for Constellation {
+    type State = ();
+
+    fn draw(
+        &self,
+        state: &(),
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        self.paint(&mut frame, state, theme, bounds, cursor);
+        vec![frame.into_geometry()]
+    }
+}
+
+crate::paintable!(Constellation, ());

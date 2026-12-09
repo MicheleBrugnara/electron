@@ -17,6 +17,7 @@
 
 pub mod parts;
 pub mod standards;
+pub mod terrain;
 
 use electron_rf::cascade::{self, Cascade, Stage};
 use electron_rf::modulation::{self, lin_to_db};
@@ -25,6 +26,7 @@ use electron_rf::propagation::{self, Fading, Model};
 use crate::{dbm, distance, num, rate, signed, Check, Status, StepInfo};
 use parts::{Kind, Part, PARTS};
 use standards::{Mode, Modulation, Standard, STANDARDS};
+use terrain::{PathCheck, Profile};
 
 pub const STEPS: [StepInfo; 6] = [
     StepInfo {
@@ -182,6 +184,22 @@ pub struct Specs {
     pub cable_db: f64,
     /// Byte utili per messaggio (per il tempo in aria).
     pub payload: u32,
+    /// Quota del suolo sotto le antenne A e B (m sul livello del mare).
+    pub alt_a: f64,
+    pub alt_b: f64,
+    /// Il profilo del terreno da A a B, se importato da un file GPX o KML.
+    pub profile: Option<Profile>,
+    /// Modo personalizzato: velocità di simbolo (baud) e rapporto di codice (1 = nessuno).
+    pub sym_rate: f64,
+    pub code_rate: f64,
+    /// Bilancio energetico del nodo A: batteria (Wh, 0 = alimentato da rete), temperatura
+    /// minima (°C), frazione del tempo in trasmissione, ore di autonomia volute e altri
+    /// carichi sullo stesso nodo (telecamera, codificatore, W).
+    pub battery_wh: f64,
+    pub temp_c: f64,
+    pub duty_tx: f64,
+    pub hours_needed: f64,
+    pub extra_w: f64,
 }
 
 impl Specs {
@@ -189,9 +207,66 @@ impl Specs {
         &STANDARDS[self.standard.min(STANDARDS.len() - 1)]
     }
 
-    pub fn mode(&self) -> &'static Mode {
+    /// Il modo scelto. Nello standard personalizzato modulazione, velocità di simbolo e
+    /// codice si combinano liberamente: bit rate e banda vengono da lì.
+    pub fn mode(&self) -> Mode {
         let s = self.standard();
-        &s.modes[self.mode.min(s.modes.len() - 1)]
+        let mut m = s.modes[self.mode.min(s.modes.len() - 1)];
+        if s.id == "custom" {
+            if let Modulation::Digital(d) = m.modulation {
+                let rs = self.sym_rate.max(1.0);
+                let coded = !matches!(
+                    d,
+                    modulation::Digital::Ook
+                        | modulation::Digital::Fsk
+                        | modulation::Digital::Gfsk
+                        | modulation::Digital::Dbpsk
+                );
+                let r = if coded { self.code_rate } else { 1.0 };
+                m.rate = rs * d.bits() * r;
+                // La banda di rumore del filtro adattato è pari alla velocità di simbolo;
+                // la FSK ha due toni e ne occupa il doppio.
+                m.bandwidth = if d == modulation::Digital::Fsk {
+                    2.0 * rs
+                } else {
+                    rs
+                };
+                m.coding_gain_db = standards::code_gain(r);
+            }
+        }
+        m
+    }
+
+    /// Se il modo è uno di quelli Wi-Fi a larghezza di canale e MCS combinabili.
+    pub fn wifi(&self) -> bool {
+        matches!(self.standard().id, "wifi24" | "wifi5")
+    }
+
+    /// Il profilo del percorso: quello importato o, senza file, il suolo in linea retta
+    /// tra le due quote.
+    pub fn path_profile(&self) -> Profile {
+        self.profile
+            .clone()
+            .unwrap_or_else(|| Profile::straight(self.distance, self.alt_a, self.alt_b))
+    }
+
+    /// La geometria del percorso: distanza vera, inclinazioni e Fresnel.
+    pub fn path(&self) -> PathCheck {
+        terrain::analyze(&self.path_profile(), self.ht, self.hr, self.f)
+    }
+
+    /// La distanza vera tra le antenne, contando il dislivello.
+    pub fn slant(&self) -> f64 {
+        let dz = (self.alt_b + self.hr) - (self.alt_a + self.ht);
+        (self.distance * self.distance + dz * dz).sqrt()
+    }
+
+    /// Carica un profilo: distanza e quote vengono dal file.
+    pub fn set_profile(&mut self, p: Profile) {
+        self.distance = p.length().round().max(1.0);
+        self.alt_a = p.start_alt();
+        self.alt_b = p.end_alt();
+        self.profile = Some(p);
     }
 
     /// Il modello di propagazione dell'ambiente a questa frequenza.
@@ -268,6 +343,15 @@ fn std_index(id: &str) -> usize {
     STANDARDS.iter().position(|s| s.id == id).unwrap_or(0)
 }
 
+/// L'indice di un modo nel suo standard.
+pub fn mode_index(standard: &str, mode: &str) -> usize {
+    STANDARDS[std_index(standard)]
+        .modes
+        .iter()
+        .position(|m| m.id == mode)
+        .unwrap_or(0)
+}
+
 /// Gli esempi: ognuno mostra un caso tipico.
 pub fn scenarios() -> Vec<Scenario> {
     let base = Specs {
@@ -288,6 +372,16 @@ pub fn scenarios() -> Vec<Scenario> {
         vdd: 3.0,
         cable_db: 0.0,
         payload: 20,
+        alt_a: 0.0,
+        alt_b: 0.0,
+        profile: None,
+        sym_rate: 1e6,
+        code_rate: 1.0,
+        battery_wh: 0.0,
+        temp_c: 20.0,
+        duty_tx: 0.01,
+        hours_needed: 24.0,
+        extra_w: 0.0,
     };
     let s = |name, f: fn(&mut Specs)| {
         let mut sp = base.clone();
@@ -324,7 +418,7 @@ pub fn scenarios() -> Vec<Scenario> {
         s("Ponte Wi-Fi 5 GHz tra due edifici, 4 km", |sp| {
             sp.standard = std_index("wifi5");
             sp.f = 5.6e9;
-            sp.mode = 1;
+            sp.mode = mode_index("wifi5", "ac80mcs4");
             sp.distance = 4000.0;
             sp.env = Environment::LineOfSight;
             sp.ht = 15.0;
@@ -391,6 +485,31 @@ pub fn scenarios() -> Vec<Scenario> {
             sp.rate_needed = 1e6;
             sp.antennas = AntennaPref::Directional;
             sp.vdd = 5.0;
+        }),
+        s("Diretta video dalla Marzola a Pergine, 5 GHz", |sp| {
+            sp.standard = std_index("wifi5");
+            sp.f = 5.6e9;
+            sp.mode = mode_index("wifi5", "ac20mcs0");
+            sp.distance = 5230.0;
+            sp.alt_a = 1726.0;
+            sp.alt_b = 472.0;
+            sp.env = Environment::LineOfSight;
+            sp.ht = 3.0;
+            sp.hr = 15.0;
+            sp.walls = 0;
+            sp.ber = 1e-6;
+            sp.rate_needed = 4.5e6;
+            sp.antennas = AntennaPref::Directional;
+            sp.availability = 0.999;
+            sp.vdd = 24.0;
+            sp.cable_db = 0.5;
+            sp.min_distance = 5000.0;
+            // Una giornata di gara a settembre, con una power station portatile.
+            sp.battery_wh = 300.0;
+            sp.temp_c = 5.0;
+            sp.duty_tx = 0.8;
+            sp.hours_needed = 10.0;
+            sp.extra_w = 8.0;
         }),
     ]
 }
@@ -592,7 +711,127 @@ pub struct Design {
     pub time_on_air: Option<f64>,
     pub i_tx_ma: f64,
     pub i_rx_ma: f64,
+    /// La geometria del percorso (distanza vera, inclinazioni, Fresnel lungo il profilo).
+    pub path: PathCheck,
+    /// Il verso di ritorno, da B ad A (le conferme, ACK): `None` se una delle due radio
+    /// sa solo trasmettere o solo ricevere.
+    pub reverse: Option<Reverse>,
+    pub energy: Energy,
     pub checks: Vec<Check>,
+}
+
+/// Il bilancio del verso di ritorno.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reverse {
+    pub chain: Chain,
+    pub eirp: f64,
+    pub p_rx: f64,
+    pub sensitivity: f64,
+    /// Margine dopo l'evanescenza.
+    pub link_margin: f64,
+}
+
+/// Il bilancio energetico dei due nodi.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Energy {
+    /// Potenza media assorbita dal nodo A e dal nodo B (W), altri carichi compresi per A.
+    pub p_a: f64,
+    pub p_b: f64,
+    /// Energia al giorno del nodo A (Wh).
+    pub wh_day_a: f64,
+    /// Frazione della capacità che la batteria dà alla temperatura minima.
+    pub derate: f64,
+    /// Autonomia del nodo A con la batteria (ore), se c'è una batteria.
+    pub autonomy_h: Option<f64>,
+    /// Se la radio resta in ascolto tra un pacchetto e l'altro (Wi-Fi) o dorme (sensori).
+    pub always_on: bool,
+}
+
+/// La capacità utile di una batteria al litio alla temperatura `t` (°C), rispetto a
+/// quella a 20 °C: valori tipici delle curve di scarica dei costruttori (Li-ion e LiFePO4
+/// sono simili; il piombo perde un po' di più).
+pub fn cold_derate(t: f64) -> f64 {
+    const T: [(f64, f64); 6] = [
+        (-30.0, 0.45),
+        (-20.0, 0.6),
+        (-10.0, 0.75),
+        (0.0, 0.85),
+        (10.0, 0.95),
+        (20.0, 1.0),
+    ];
+    if t <= T[0].0 {
+        return T[0].1;
+    }
+    for w in T.windows(2) {
+        if t <= w[1].0 {
+            let k = (t - w[0].0) / (w[1].0 - w[0].0);
+            return w[0].1 + k * (w[1].1 - w[0].1);
+        }
+    }
+    1.0
+}
+
+/// La catena al contrario: trasmette la radio di B con la sua antenna, riceve A. Un
+/// front-end (PA + LNA) lavora nei due versi; un LNA da solo no (in trasmissione si
+/// scavalca con il commutatore).
+pub fn reversed(c: &Chain) -> Option<Chain> {
+    if !part(c.rx_radio).can_tx() || !part(c.tx_radio).can_rx() {
+        return None;
+    }
+    let fem = |i: Option<usize>| i.filter(|&i| part(i).kind == Kind::Fem);
+    Some(Chain {
+        tx_radio: c.rx_radio,
+        tx_fem: fem(c.rx_lna),
+        tx_filter: c.rx_filter,
+        tx_ant: c.rx_ant,
+        rx_ant: c.tx_ant,
+        rx_filter: c.tx_filter,
+        rx_lna: fem(c.tx_fem),
+        rx_radio: c.tx_radio,
+    })
+}
+
+fn energy(s: &Specs, c: &Chain) -> Energy {
+    let st = s.standard();
+    let always_on = matches!(st.id, "wifi24" | "wifi5");
+    let ma = |ids: &[Option<usize>], tx: bool| -> f64 {
+        ids.iter()
+            .flatten()
+            .map(|&i| {
+                let p = part(i);
+                if tx {
+                    p.i_tx_ma
+                } else if p.can_rx() || p.kind != Kind::Radio {
+                    p.i_rx_ma
+                } else {
+                    0.0
+                }
+            })
+            .sum()
+    };
+    let a = [Some(c.tx_radio), c.tx_fem];
+    let b = [Some(c.rx_radio), c.rx_lna];
+    let duty = s.duty_tx.clamp(0.0, 1.0);
+    let idle_a = if always_on { ma(&a, false) } else { 0.0 };
+    let p_a = s.vdd * (ma(&a, true) * duty + idle_a * (1.0 - duty)) / 1000.0 + s.extra_w;
+    // B ascolta sempre; con il Wi-Fi trasmette le conferme, circa un decimo del tempo
+    // in aria di A.
+    let duty_b = if always_on && part(c.rx_radio).can_tx() {
+        0.1 * duty
+    } else {
+        0.0
+    };
+    let p_b = s.vdd * (ma(&b, false) * (1.0 - duty_b) + ma(&b, true) * duty_b) / 1000.0;
+    let derate = cold_derate(s.temp_c);
+    let autonomy_h = (s.battery_wh > 0.0).then(|| s.battery_wh * derate / p_a.max(1e-9));
+    Energy {
+        p_a,
+        p_b,
+        wh_day_a: p_a * 24.0,
+        derate,
+        autonomy_h,
+        always_on,
+    }
 }
 
 fn part(i: usize) -> &'static Part {
@@ -648,7 +887,7 @@ fn core(s: &Specs, c: &Chain) -> Core {
     let mismatch_tx = cascade::mismatch_loss_db(ant_tx.vswr);
     let mismatch_rx = cascade::mismatch_loss_db(ant_rx.vswr);
     let tx_filter = c.tx_filter.map(|i| part(i).il_db).unwrap_or(0.0);
-    let after_radio = tx_filter + s.cable_db + mismatch_tx;
+    let after_radio = tx_filter + cable_a(s, c) + mismatch_tx;
 
     // Potenza in trasmissione: la massima, poi ridotta se supera il limite di legge.
     let backoff = match mode.modulation {
@@ -675,13 +914,13 @@ fn core(s: &Specs, c: &Chain) -> Core {
     let eirp = p_tx_port + ant_tx.gain_dbi;
 
     let model = s.model();
-    let path_loss = model.loss_db(s.f, s.distance);
+    let path_loss = model.loss_db(s.f, s.slant()) + obstacle_db(s);
     let p_rx = eirp - path_loss + ant_rx.gain_dbi;
 
     // Catena di ricezione, dai morsetti d'antenna alla radio.
     let radio_rx = part(c.rx_radio);
     let mut stages = Vec::new();
-    let feed = s.cable_db + mismatch_rx;
+    let feed = cable_b(s, c) + mismatch_rx;
     if feed > 0.0 {
         stages.push(Stage::passive("Cavo e disadattamento", feed));
     }
@@ -701,11 +940,14 @@ fn core(s: &Specs, c: &Chain) -> Core {
     let cas = cascade::cascade(&stages);
 
     let kt_b = cascade::thermal_noise_dbm(mode.bandwidth);
-    let (snr_ref, _) = required(mode, mode.reference);
-    let (snr_req, ebn0_req) = required(mode, quality);
+    let (snr_ref, _) = required(&mode, mode.reference);
+    let (snr_req, ebn0_req) = required(&mode, quality);
     let (sens_radio, impl_loss) = match radio_rx.sensitivity(mode.id) {
         Some(sens) => (sens, sens - (kt_b + radio_rx.nf_db + snr_ref)),
-        None => (kt_b + radio_rx.nf_db + snr_req, 0.0),
+        None => {
+            let il = estimated_impl_loss(radio_rx, st);
+            (kt_b + radio_rx.nf_db + snr_ref + il, il)
+        }
     };
     let sensitivity = kt_b + cas.nf_db + snr_req + impl_loss;
     let strongest =
@@ -730,9 +972,71 @@ fn core(s: &Specs, c: &Chain) -> Core {
     }
 }
 
+/// Il cavo tra radio e antenna di A: non c'è se l'antenna è integrata nella radio.
+pub fn cable_a(s: &Specs, c: &Chain) -> f64 {
+    if part(c.tx_radio).integrated() {
+        0.0
+    } else {
+        s.cable_db
+    }
+}
+
+/// Il cavo tra antenna e radio di B.
+pub fn cable_b(s: &Specs, c: &Chain) -> f64 {
+    if part(c.rx_radio).integrated() {
+        0.0
+    } else {
+        s.cable_db
+    }
+}
+
+/// La perdita per un ostacolo nella zona di Fresnel, solo con un profilo vero del terreno
+/// (senza file il suolo tra le quote è ignoto).
+pub fn obstacle_db(s: &Specs) -> f64 {
+    if s.profile.is_some() {
+        s.path().diffraction_db
+    } else {
+        0.0
+    }
+}
+
+/// Quanto la radio perde rispetto alla teoria, in media sui modi che il datasheet
+/// elenca: serve a stimare la sensibilità dei modi che non elenca.
+fn estimated_impl_loss(radio: &Part, st: &Standard) -> f64 {
+    let v: Vec<f64> = radio
+        .sens
+        .iter()
+        .filter_map(|(id, sens)| {
+            let m = st.mode(id)?;
+            let (snr, _) = required(m, m.reference);
+            Some(sens - (cascade::thermal_noise_dbm(m.bandwidth) + radio.nf_db + snr))
+        })
+        .collect();
+    if v.is_empty() {
+        0.0
+    } else {
+        v.iter().sum::<f64>() / v.len() as f64
+    }
+}
+
+/// Una radio con antenna integrata va solo con la sua antenna, senza PA né filtri in
+/// mezzo; e un'antenna integrata solo con la sua radio.
+pub fn consistent(c: &Chain) -> bool {
+    let side = |radio: usize, ant: usize, extra: [Option<usize>; 2]| {
+        let (r, a) = (part(radio), part(ant));
+        if r.integrated() {
+            r.pair == a.pn && extra.iter().all(|e| e.is_none())
+        } else {
+            !a.integrated()
+        }
+    };
+    side(c.tx_radio, c.tx_ant, [c.tx_fem, c.tx_filter])
+        && side(c.rx_radio, c.rx_ant, [c.rx_lna, c.rx_filter])
+}
+
 /// Il livello del segnale più forte all'ingresso dell'LNA e della radio di B.
 fn overload(s: &Specs, c: &Chain, strongest: f64) -> (Option<(f64, f64)>, (f64, f64)) {
-    let mut p = strongest - s.cable_db - cascade::mismatch_loss_db(part(c.rx_ant).vswr);
+    let mut p = strongest - cable_b(s, c) - cascade::mismatch_loss_db(part(c.rx_ant).vswr);
     if let Some(f) = c.rx_filter.map(part) {
         p -= f.il_db;
     }
@@ -869,6 +1173,18 @@ pub fn evaluate(s: &Specs, c: &Chain) -> Design {
         time_on_air,
         i_tx_ma,
         i_rx_ma,
+        path: s.path(),
+        reverse: reversed(c).map(|rc| {
+            let k = core(s, &rc);
+            Reverse {
+                chain: rc,
+                eirp: k.eirp,
+                p_rx: k.p_rx,
+                sensitivity: k.sensitivity,
+                link_margin: k.p_rx - k.sensitivity - fade,
+            }
+        }),
+        energy: energy(s, c),
         checks: Vec::new(),
     };
     d.checks = checks(&d, analog);
@@ -930,7 +1246,94 @@ fn checks(d: &Design, analog: bool) -> Vec<Check> {
             .note("Il risultato è un'estrapolazione: prendilo come ordine di grandezza."),
         );
     }
-    if s.env == Environment::LineOfSight && s.distance >= 50.0 {
+    let terrain = s.profile.is_some() || (s.alt_a - s.alt_b).abs() > 1.0;
+    if s.env == Environment::LineOfSight && s.distance >= 50.0 && terrain {
+        let p = &d.path;
+        let (status, note) = if p.ratio >= 0.6 {
+            (
+                Status::Ok,
+                "Il terreno resta fuori dal 60 % della prima zona di Fresnel: spazio libero."
+                    .to_string(),
+            )
+        } else if p.ratio >= 0.0 {
+            (
+                Status::Warn,
+                "Il terreno entra nella zona di Fresnel ma non taglia la vista: alza le \
+                 antenne o conta qualche dB in più."
+                    .to_string(),
+            )
+        } else {
+            (
+                Status::Fail,
+                format!(
+                    "Il terreno taglia la vista: la diffrazione toglie circa {} dB{}. Alza \
+                     le antenne o sposta un nodo.",
+                    num(p.diffraction_db, 0),
+                    if s.profile.is_some() {
+                        ", già contati nel percorso"
+                    } else {
+                        ""
+                    }
+                ),
+            )
+        };
+        v.push(
+            Check::new(
+                1,
+                if s.profile.is_some() {
+                    "Zona di Fresnel lungo il profilo"
+                } else {
+                    "Zona di Fresnel (suolo in linea retta tra le quote)"
+                },
+                format!(
+                    "{} m liberi a {} da A",
+                    num(p.worst_clearance, 1),
+                    distance(p.worst_x)
+                ),
+                format!(
+                    "≥ {} m (60 % di r₁ = {} m, curvatura k = 4/3)",
+                    num(0.6 * p.worst_r1, 1),
+                    num(p.worst_r1, 1)
+                ),
+                "ITU-R P.530 e P.526",
+                status,
+            )
+            .note(note),
+        );
+        let tilt = p.tilt_a.abs().max(p.tilt_b.abs());
+        let bw = part(c.tx_ant)
+            .beamwidth_deg
+            .min(part(c.rx_ant).beamwidth_deg)
+            .max(1.0);
+        v.push(
+            Check::new(
+                1,
+                "Inclinazione delle antenne",
+                format!("A {}°, B {}°", signed(p.tilt_a, 1), signed(p.tilt_b, 1)),
+                format!(
+                    "distanza vera {} (in pianta {})",
+                    distance(p.slant),
+                    distance(p.horizontal)
+                ),
+                "geometria del percorso",
+                if tilt * 2.0 <= bw || !part(c.tx_ant).directional {
+                    Status::Ok
+                } else {
+                    Status::Warn
+                },
+            )
+            .note(if tilt * 2.0 > bw && part(c.tx_ant).directional {
+                format!(
+                    "L'inclinazione supera metà dell'apertura ({}°): inclina le antenne sulla \
+                     staffa, altrimenti si perde il centro del fascio.",
+                    num(bw, 0)
+                )
+            } else {
+                "Negativo vuol dire verso il basso. L'apertura del fascio copre il dislivello."
+                    .to_string()
+            }),
+        );
+    } else if s.env == Environment::LineOfSight && s.distance >= 50.0 {
         let r1 = propagation::fresnel_radius(s.f, s.distance / 2.0, s.distance / 2.0);
         let need = 0.6 * r1 + propagation::earth_bulge(s.distance);
         let have = s.ht.min(s.hr);
@@ -1135,17 +1538,21 @@ fn checks(d: &Design, analog: bool) -> Vec<Check> {
         }
     }
     let rx = part(c.rx_radio);
-    if rx.sensitivity(mode.id).is_none() && st.id != "custom" {
+    if rx.sensitivity(mode.id).is_none() && st.id != "custom" && !rx.sens.is_empty() {
         v.push(
             Check::new(
                 3,
-                format!("{}: supporta {}", rx.pn, mode.name),
-                "no",
-                "sì",
+                format!("{}: sensibilità di {}", rx.pn, mode.name),
+                format!("stimata {}", dbm(d.sens_radio)),
+                "dal datasheet",
                 rx.source,
-                Status::Fail,
+                Status::Warn,
             )
-            .note("Scegli una radio che riceva questo modo."),
+            .note(
+                "Il datasheet non elenca questo modo: la sensibilità viene dalla teoria con \
+                 la stessa perdita d'implementazione degli altri modi. Controlla prima di \
+                 contarci.",
+            ),
         );
     }
     if !part(c.tx_radio).supports(st.id, mode.id) {
@@ -1369,6 +1776,64 @@ fn checks(d: &Design, analog: bool) -> Vec<Check> {
             Status::Ok,
         ));
     }
+    match &d.reverse {
+        Some(r) => v.push(
+            Check::new(
+                4,
+                "Verso di ritorno (B → A)",
+                format!("{} dB di margine", signed(r.link_margin, 1)),
+                "≥ 0 dB",
+                "stesse parti al contrario",
+                if r.link_margin >= 3.0 {
+                    Status::Ok
+                } else if r.link_margin >= 0.0 {
+                    Status::Warn
+                } else {
+                    Status::Fail
+                },
+            )
+            .note(
+                "Le conferme (ACK) e le ritrasmissioni viaggiano da B ad A: se il ritorno \
+                 non chiude, il collegamento cade anche se l'andata è buona.",
+            ),
+        ),
+        None => v.push(
+            Check::new(
+                4,
+                "Verso di ritorno (B → A)",
+                "solo andata",
+                "nessuna conferma",
+                "parti a senso unico",
+                Status::Ok,
+            )
+            .note(
+                "Una delle due radio sa solo trasmettere o solo ricevere: nessuna conferma, \
+                 i pacchetti persi non si ritrasmettono.",
+            ),
+        ),
+    }
+    if let Some(h) = d.energy.autonomy_h {
+        v.push(
+            Check::new(
+                5,
+                "Autonomia della batteria di A",
+                format!("{} h", num(h, 0)),
+                format!("≥ {} h", num(s.hours_needed, 0)),
+                "capacità a freddo, curve tipiche al litio",
+                if h >= s.hours_needed {
+                    Status::Ok
+                } else {
+                    Status::Fail
+                },
+            )
+            .note(format!(
+                "{} W medi; a {} °C la batteria dà il {} % della capacità.",
+                num(d.energy.p_a, 1),
+                num(s.temp_c, 0),
+                num(d.energy.derate * 100.0, 0)
+            )),
+        );
+    }
     v
 }
 
@@ -1504,8 +1969,20 @@ pub fn propose(s: &Specs, fixed: &dyn Fn(Slot) -> Pick) -> Option<Chain> {
                                         rx_lna: *lna,
                                         rx_radio: *rr,
                                     };
+                                    if !consistent(&c) {
+                                        continue;
+                                    }
                                     let k = core(s, &c);
-                                    let margin = k.p_rx - k.sensitivity - s.fade_margin();
+                                    let fwd = k.p_rx - k.sensitivity - s.fade_margin();
+                                    // Il ritorno (ACK) deve chiudere anche lui: conta il
+                                    // peggiore dei due versi.
+                                    let margin = match reversed(&c) {
+                                        Some(rc) => {
+                                            let r = core(s, &rc);
+                                            fwd.min(r.p_rx - r.sensitivity - s.fade_margin() + 3.0)
+                                        }
+                                        None => fwd,
+                                    };
                                     let (lna_in, radio_in) = overload(s, &c, k.strongest);
                                     let overloaded = lna_in.is_some_and(|(p, ip1)| p >= ip1);
                                     let mut total = radio_cost
@@ -1563,6 +2040,76 @@ mod tests {
 
     fn auto(_: Slot) -> Pick {
         Pick::Auto
+    }
+
+    #[test]
+    fn modo_personalizzato_combinabile() {
+        let mut sp = scenarios()[7].specs.clone();
+        sp.mode = 3; // 16-QAM
+        sp.sym_rate = 2e6;
+        sp.code_rate = 0.75;
+        let m = sp.mode();
+        assert!((m.rate - 6e6).abs() < 1.0);
+        assert!((m.bandwidth - 2e6).abs() < 1.0);
+        assert_eq!(m.coding_gain_db, 2.5);
+    }
+
+    #[test]
+    fn wifi_tutte_le_larghezze() {
+        let st = standards::by_id("wifi5").unwrap();
+        for w in [10, 20, 40, 80] {
+            for mcs in 0..10 {
+                assert!(st.mode(&standards::wifi_id("wifi5", w, mcs)).is_some());
+            }
+        }
+        let r = &PARTS[parts::find("Rocket 5AC Prism").unwrap()];
+        assert_eq!(r.sensitivity("ac20mcs5"), Some(-83.0));
+        assert!((r.sensitivity("ac80mcs4").unwrap() + 80.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn la_litebeam_va_con_la_sua_antenna() {
+        let mut sp = scenarios()[8].specs.clone();
+        sp.antennas = AntennaPref::Directional;
+        let lb = parts::find("LiteBeam 5AC Gen2").unwrap();
+        let fixed = move |s: Slot| match s {
+            Slot::TxRadio | Slot::RxRadio => Pick::Part(lb),
+            _ => Pick::Auto,
+        };
+        let c = propose(&sp, &fixed).unwrap();
+        assert!(consistent(&c));
+        assert_eq!(PARTS[c.tx_ant].pair, "LiteBeam 5AC Gen2");
+        let d = evaluate(&sp, &c);
+        // Senza cavo: EIRP = 25 dBm + 23 dBi, ridotta a 30 dBm.
+        assert!((d.eirp - 30.0).abs() < 1e-6);
+        assert!(d.link_margin > 10.0, "{}", d.link_margin);
+    }
+
+    #[test]
+    fn il_ritorno_con_antenne_diverse_perde() {
+        let sp = scenarios()[3].specs.clone();
+        let sector = parts::find("AM-5G17-90").unwrap();
+        let fixed = move |s: Slot| match s {
+            Slot::TxAnt => Pick::Part(sector),
+            _ => Pick::Auto,
+        };
+        let c = propose(&sp, &fixed).unwrap();
+        let d = evaluate(&sp, &c);
+        let r = d.reverse.unwrap();
+        // Il ritorno ha la stessa perdita, ma l'EIRP di B è limitata: perde il guadagno
+        // in più della parabola.
+        assert!(r.link_margin < d.link_margin);
+    }
+
+    #[test]
+    fn energia_e_freddo() {
+        assert_eq!(cold_derate(25.0), 1.0);
+        assert!((cold_derate(-10.0) - 0.75).abs() < 1e-9);
+        let sp = scenarios()[8].specs.clone();
+        let c = propose(&sp, &auto).unwrap();
+        let d = evaluate(&sp, &c);
+        let h = d.energy.autonomy_h.unwrap();
+        assert!(h > sp.hours_needed && h < 200.0, "{h}");
     }
 
     #[test]
@@ -1676,6 +2223,20 @@ mod dump {
             println!(
                 "  eirp {:.1} PL {:.1} fade {:.1} prx {:.1} sens {:.1} (radio {:.1}, IL {:.1}, NF {:.2}) snr {:.1} req {:.1} margin {:.1} range {:.0} C {:.0}",
                 d.eirp, d.path_loss, d.fade_margin, d.p_rx, d.sensitivity, d.sens_radio, d.impl_loss, d.cascade.nf_db, d.snr, d.snr_req, d.link_margin, d.max_range, d.capacity
+            );
+            if let Some(r) = &d.reverse {
+                println!(
+                    "  ritorno: eirp {:.1} prx {:.1} sens {:.1} margine {:.1}",
+                    r.eirp, r.p_rx, r.sensitivity, r.link_margin
+                );
+            }
+            println!(
+                "  energia A {:.2} W B {:.2} W autonomia {:?}",
+                d.energy.p_a, d.energy.p_b, d.energy.autonomy_h
+            );
+            println!(
+                "  percorso: slant {:.0} tilt {:.1}/{:.1} ratio {:.2}",
+                d.path.slant, d.path.tilt_a, d.path.tilt_b, d.path.ratio
             );
             for ch in &d.checks {
                 if ch.status != Status::Ok {

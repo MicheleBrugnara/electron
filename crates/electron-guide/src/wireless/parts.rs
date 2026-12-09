@@ -84,6 +84,9 @@ pub struct Part {
     pub i_tx_ma: f64,
     pub i_rx_ma: f64,
     pub source: &'static str,
+    /// Radio con antenna integrata: il codice dell'altra metà (la radio indica la sua
+    /// antenna, l'antenna la sua radio). Vanno sempre insieme, senza cavo in mezzo.
+    pub pair: &'static str,
 }
 
 impl std::fmt::Display for Part {
@@ -109,18 +112,39 @@ impl Part {
         f >= self.f_lo * 0.999 && f <= self.f_hi * 1.001
     }
 
+    /// La sensibilità del datasheet per il modo. Per il Wi-Fi i costruttori danno spesso
+    /// la tabella a 20 MHz: per le altre larghezze si scala con la banda di rumore
+    /// (+3 dB a 40 MHz, +6 dB a 80, −3 dB a 10).
     pub fn sensitivity(&self, mode: &str) -> Option<f64> {
-        self.sens.iter().find(|(m, _)| *m == mode).map(|(_, s)| *s)
+        if let Some((_, s)) = self.sens.iter().find(|(m, _)| *m == mode) {
+            return Some(*s);
+        }
+        let (w, mcs) = super::standards::wifi_parts(mode)?;
+        let prefix = if mode.starts_with("ac") { "ac" } else { "n" };
+        let base = format!("{prefix}20mcs{mcs}");
+        self.sens
+            .iter()
+            .find(|(m, _)| *m == base)
+            .map(|(_, s)| s + 10.0 * (w as f64 / 20.0).log10())
+    }
+
+    /// Se il datasheet dà la sensibilità di questo modo (o della stessa MCS a 20 MHz).
+    pub fn has_sensitivity(&self, mode: &str) -> bool {
+        self.sensitivity(mode).is_some()
+    }
+
+    /// Se è metà di una radio con antenna integrata.
+    pub fn integrated(&self) -> bool {
+        !self.pair.is_empty()
     }
 
     /// Se la radio lavora con questo modo dello standard: lo riceve (ha la sensibilità),
     /// è solo trasmettitore dello standard, o è la radio didattica.
     pub fn supports(&self, standard: &str, mode: &str) -> bool {
-        self.kind == Kind::Radio
-            && self.standards.contains(&standard)
-            && (self.sensitivity(mode).is_some()
-                || self.direction == Direction::TxOnly
-                || standard == "custom")
+        // Un modo che il datasheet non elenca si stima dagli altri (vedi
+        // `wireless::core`), purché la radio sia dello standard.
+        let _ = mode;
+        self.kind == Kind::Radio && self.standards.contains(&standard)
     }
 
     pub fn can_tx(&self) -> bool {
@@ -167,9 +191,25 @@ const BASE: Part = Part {
     i_tx_ma: 0.0,
     i_rx_ma: 0.0,
     source: "",
+    pair: "",
 };
 
 const DS: &str = "valori tipici dal datasheet del costruttore";
+
+/// La tabella di sensibilità airMAX ac (Rocket 5AC Prism, LiteBeam e PowerBeam 5AC Gen2
+/// hanno la stessa, ±2 dB), riferita a 20 MHz.
+const AIRMAX_AC_SENS: &[(&str, f64)] = &[
+    ("ac20mcs0", -96.0),
+    ("ac20mcs1", -95.0),
+    ("ac20mcs2", -92.0),
+    ("ac20mcs3", -90.0),
+    ("ac20mcs4", -86.0),
+    ("ac20mcs5", -83.0),
+    ("ac20mcs6", -77.0),
+    ("ac20mcs7", -74.0),
+    ("ac20mcs8", -69.0),
+    ("ac20mcs9", -65.0),
+];
 const TYP: &str = "valori tipici della categoria, non di un prodotto preciso";
 
 pub const PARTS: &[Part] = &[
@@ -247,10 +287,10 @@ pub const PARTS: &[Part] = &[
         standards: &["wifi24", "ble"],
         tx_max_dbm: 19.0,
         sens: &[
-            ("mcs0", -89.0),
-            ("mcs2", -85.0),
-            ("mcs4", -79.0),
-            ("mcs7", -71.0),
+            ("n20mcs0", -89.0),
+            ("n20mcs2", -85.0),
+            ("n20mcs4", -79.0),
+            ("n20mcs7", -71.0),
             ("ble1m", -97.0),
             ("ble2m", -93.0),
             ("blecoded", -104.0),
@@ -369,17 +409,49 @@ pub const PARTS: &[Part] = &[
         f_hi: 5.875e9,
         standards: &["wifi5"],
         tx_max_dbm: 27.0,
-        sens: &[
-            ("ac20mcs0", -96.0),
-            ("ac80mcs4", -80.0),
-            ("ac80mcs9", -59.0),
-        ],
+        sens: AIRMAX_AC_SENS,
         nf_db: 5.0,
         max_input_dbm: -10.0,
         vdd: (18.0, 26.0),
         i_tx_ma: 354.0,
         i_rx_ma: 250.0,
-        source: "datasheet ±2 dB: −96 dBm BPSK 1/2, −86 dBm 16-QAM 3/4, −65 dBm 256-QAM 5/6 a 27/22 dBm; la tabella non dice la larghezza di canale: presa a 20 MHz, +6 dB per 80 MHz. Alimentazione PoE 24 V, 8,5 W",
+        source: "datasheet ±2 dB: −96 dBm BPSK 1/2, −86 dBm 16-QAM 3/4, −65 dBm 256-QAM 5/6 a 27/22 dBm; la tabella non dice la larghezza di canale: presa a 20 MHz, +3 dB a 40 e +6 dB a 80 MHz. Alimentazione PoE 24 V, 8,5 W",
+        ..BASE
+    },
+    Part {
+        pn: "LiteBeam 5AC Gen2",
+        maker: "Ubiquiti",
+        summary: "Radio airMAX ac 5 GHz con parabola integrata da 23 dBi: si monta sul palo e basta un cavo di rete",
+        f_lo: 5.150e9,
+        f_hi: 5.875e9,
+        standards: &["wifi5"],
+        tx_max_dbm: 25.0,
+        sens: AIRMAX_AC_SENS,
+        nf_db: 5.0,
+        max_input_dbm: -10.0,
+        vdd: (22.0, 27.0),
+        i_tx_ma: 292.0,
+        i_rx_ma: 200.0,
+        source: "datasheet LBE-5AC-Gen2: 25 dBm fino a 16-QAM, 23 dBi, 7 W massimi con PoE passivo 24 V (292 mA); la corrente in ricezione è stimata",
+        pair: "LiteBeam 5AC Gen2 · parabola integrata",
+        ..BASE
+    },
+    Part {
+        pn: "PowerBeam 5AC Gen2",
+        maker: "Ubiquiti",
+        summary: "Radio airMAX ac 5 GHz con parabola integrata da 25 dBi (400 mm)",
+        f_lo: 5.150e9,
+        f_hi: 5.875e9,
+        standards: &["wifi5"],
+        tx_max_dbm: 24.0,
+        sens: AIRMAX_AC_SENS,
+        nf_db: 5.0,
+        max_input_dbm: -10.0,
+        vdd: (20.0, 27.0),
+        i_tx_ma: 354.0,
+        i_rx_ma: 250.0,
+        source: "datasheet PBE-5AC-Gen2: 24 dBm fino a 16-QAM, 25 dBi, 8,5 W massimi con PoE passivo 24 V (354 mA); la corrente in ricezione è stimata",
+        pair: "PowerBeam 5AC Gen2 · parabola integrata",
         ..BASE
     },
     Part {
@@ -755,6 +827,38 @@ pub const PARTS: &[Part] = &[
         beamwidth_deg: 72.0,
         vswr: 1.5,
         source: "datasheet: 16,1–17,1 dBi sulla banda (preso il minimo), apertura a −6 dB 72°",
+        ..BASE
+    },
+    Part {
+        pn: "LiteBeam 5AC Gen2 · parabola integrata",
+        maker: "Ubiquiti",
+        kind: Kind::Antenna,
+        summary: "L'antenna della LiteBeam: non si stacca dalla radio",
+        f_lo: 5.15e9,
+        f_hi: 5.875e9,
+        standards: &["wifi5"],
+        gain_dbi: 23.0,
+        directional: true,
+        beamwidth_deg: 12.0,
+        vswr: 1.0,
+        source: "datasheet: 23 dBi; l'apertura non è dichiarata, stimata dal guadagno (circa 12°)",
+        pair: "LiteBeam 5AC Gen2",
+        ..BASE
+    },
+    Part {
+        pn: "PowerBeam 5AC Gen2 · parabola integrata",
+        maker: "Ubiquiti",
+        kind: Kind::Antenna,
+        summary: "La parabola da 400 mm della PowerBeam: non si stacca dalla radio",
+        f_lo: 5.15e9,
+        f_hi: 5.875e9,
+        standards: &["wifi5"],
+        gain_dbi: 25.0,
+        directional: true,
+        beamwidth_deg: 10.0,
+        vswr: 1.0,
+        source: "datasheet: 25 dBi; l'apertura non è dichiarata, stimata dal guadagno (circa 10°)",
+        pair: "PowerBeam 5AC Gen2",
         ..BASE
     },
     Part {

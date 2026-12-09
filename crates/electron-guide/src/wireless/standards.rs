@@ -105,6 +105,484 @@ const fn digital(
     }
 }
 
+/// Un modo OFDM del Wi-Fi: un flusso spaziale, intervallo di guardia di 0,8 µs.
+const fn ofdm(
+    id: &'static str,
+    name: &'static str,
+    m: u32,
+    rate: f64,
+    bandwidth: f64,
+    coding_gain_db: f64,
+) -> Mode {
+    digital(
+        id,
+        name,
+        Digital::Ofdm(m),
+        rate,
+        bandwidth,
+        coding_gain_db,
+        1e-5,
+        "",
+    )
+}
+
+// Tutte le combinazioni di larghezza di canale e MCS (802.11n/ac, un flusso). La banda di
+// rumore è quella delle sottoportanti occupate (52 su 64 a 20 MHz, 108 a 40, 234 a 80);
+// a 10 MHz il clock è dimezzato. I ponti airMAX accettano anche MCS9 a 10 e 20 MHz.
+const WIFI5_MODES: &[Mode] = &[
+    ofdm(
+        "ac10mcs0",
+        "10 MHz · MCS0 · BPSK 1/2 · 3,25 Mbit/s",
+        2,
+        3250000.0,
+        8300000.0,
+        3.0,
+    ),
+    ofdm(
+        "ac10mcs1",
+        "10 MHz · MCS1 · QPSK 1/2 · 6,5 Mbit/s",
+        4,
+        6500000.0,
+        8300000.0,
+        3.0,
+    ),
+    ofdm(
+        "ac10mcs2",
+        "10 MHz · MCS2 · QPSK 3/4 · 9,75 Mbit/s",
+        4,
+        9750000.0,
+        8300000.0,
+        2.5,
+    ),
+    ofdm(
+        "ac10mcs3",
+        "10 MHz · MCS3 · 16-QAM 1/2 · 13 Mbit/s",
+        16,
+        13000000.0,
+        8300000.0,
+        3.0,
+    ),
+    ofdm(
+        "ac10mcs4",
+        "10 MHz · MCS4 · 16-QAM 3/4 · 19,5 Mbit/s",
+        16,
+        19500000.0,
+        8300000.0,
+        2.5,
+    ),
+    ofdm(
+        "ac10mcs5",
+        "10 MHz · MCS5 · 64-QAM 2/3 · 26 Mbit/s",
+        64,
+        26000000.0,
+        8300000.0,
+        2.7,
+    ),
+    ofdm(
+        "ac10mcs6",
+        "10 MHz · MCS6 · 64-QAM 3/4 · 29,2 Mbit/s",
+        64,
+        29250000.0,
+        8300000.0,
+        2.5,
+    ),
+    ofdm(
+        "ac10mcs7",
+        "10 MHz · MCS7 · 64-QAM 5/6 · 32,5 Mbit/s",
+        64,
+        32500000.0,
+        8300000.0,
+        2.0,
+    ),
+    ofdm(
+        "ac10mcs8",
+        "10 MHz · MCS8 · 256-QAM 3/4 · 39 Mbit/s",
+        256,
+        39000000.0,
+        8300000.0,
+        2.5,
+    ),
+    ofdm(
+        "ac10mcs9",
+        "10 MHz · MCS9 · 256-QAM 5/6 · 43,3 Mbit/s",
+        256,
+        43333333.3,
+        8300000.0,
+        2.0,
+    ),
+    ofdm(
+        "ac20mcs0",
+        "20 MHz · MCS0 · BPSK 1/2 · 6,5 Mbit/s",
+        2,
+        6500000.0,
+        16600000.0,
+        3.0,
+    ),
+    ofdm(
+        "ac20mcs1",
+        "20 MHz · MCS1 · QPSK 1/2 · 13 Mbit/s",
+        4,
+        13000000.0,
+        16600000.0,
+        3.0,
+    ),
+    ofdm(
+        "ac20mcs2",
+        "20 MHz · MCS2 · QPSK 3/4 · 19,5 Mbit/s",
+        4,
+        19500000.0,
+        16600000.0,
+        2.5,
+    ),
+    ofdm(
+        "ac20mcs3",
+        "20 MHz · MCS3 · 16-QAM 1/2 · 26 Mbit/s",
+        16,
+        26000000.0,
+        16600000.0,
+        3.0,
+    ),
+    ofdm(
+        "ac20mcs4",
+        "20 MHz · MCS4 · 16-QAM 3/4 · 39 Mbit/s",
+        16,
+        39000000.0,
+        16600000.0,
+        2.5,
+    ),
+    ofdm(
+        "ac20mcs5",
+        "20 MHz · MCS5 · 64-QAM 2/3 · 52 Mbit/s",
+        64,
+        52000000.0,
+        16600000.0,
+        2.7,
+    ),
+    ofdm(
+        "ac20mcs6",
+        "20 MHz · MCS6 · 64-QAM 3/4 · 58,5 Mbit/s",
+        64,
+        58500000.0,
+        16600000.0,
+        2.5,
+    ),
+    ofdm(
+        "ac20mcs7",
+        "20 MHz · MCS7 · 64-QAM 5/6 · 65 Mbit/s",
+        64,
+        65000000.0,
+        16600000.0,
+        2.0,
+    ),
+    ofdm(
+        "ac20mcs8",
+        "20 MHz · MCS8 · 256-QAM 3/4 · 78 Mbit/s",
+        256,
+        78000000.0,
+        16600000.0,
+        2.5,
+    ),
+    ofdm(
+        "ac20mcs9",
+        "20 MHz · MCS9 · 256-QAM 5/6 · 86,7 Mbit/s",
+        256,
+        86666666.7,
+        16600000.0,
+        2.0,
+    ),
+    ofdm(
+        "ac40mcs0",
+        "40 MHz · MCS0 · BPSK 1/2 · 13,5 Mbit/s",
+        2,
+        13500000.0,
+        35600000.0,
+        3.0,
+    ),
+    ofdm(
+        "ac40mcs1",
+        "40 MHz · MCS1 · QPSK 1/2 · 27 Mbit/s",
+        4,
+        27000000.0,
+        35600000.0,
+        3.0,
+    ),
+    ofdm(
+        "ac40mcs2",
+        "40 MHz · MCS2 · QPSK 3/4 · 40,5 Mbit/s",
+        4,
+        40500000.0,
+        35600000.0,
+        2.5,
+    ),
+    ofdm(
+        "ac40mcs3",
+        "40 MHz · MCS3 · 16-QAM 1/2 · 54 Mbit/s",
+        16,
+        54000000.0,
+        35600000.0,
+        3.0,
+    ),
+    ofdm(
+        "ac40mcs4",
+        "40 MHz · MCS4 · 16-QAM 3/4 · 81 Mbit/s",
+        16,
+        81000000.0,
+        35600000.0,
+        2.5,
+    ),
+    ofdm(
+        "ac40mcs5",
+        "40 MHz · MCS5 · 64-QAM 2/3 · 108 Mbit/s",
+        64,
+        108000000.0,
+        35600000.0,
+        2.7,
+    ),
+    ofdm(
+        "ac40mcs6",
+        "40 MHz · MCS6 · 64-QAM 3/4 · 122 Mbit/s",
+        64,
+        121500000.0,
+        35600000.0,
+        2.5,
+    ),
+    ofdm(
+        "ac40mcs7",
+        "40 MHz · MCS7 · 64-QAM 5/6 · 135 Mbit/s",
+        64,
+        135000000.0,
+        35600000.0,
+        2.0,
+    ),
+    ofdm(
+        "ac40mcs8",
+        "40 MHz · MCS8 · 256-QAM 3/4 · 162 Mbit/s",
+        256,
+        162000000.0,
+        35600000.0,
+        2.5,
+    ),
+    ofdm(
+        "ac40mcs9",
+        "40 MHz · MCS9 · 256-QAM 5/6 · 180 Mbit/s",
+        256,
+        180000000.0,
+        35600000.0,
+        2.0,
+    ),
+    ofdm(
+        "ac80mcs0",
+        "80 MHz · MCS0 · BPSK 1/2 · 29,2 Mbit/s",
+        2,
+        29250000.0,
+        75600000.0,
+        3.0,
+    ),
+    ofdm(
+        "ac80mcs1",
+        "80 MHz · MCS1 · QPSK 1/2 · 58,5 Mbit/s",
+        4,
+        58500000.0,
+        75600000.0,
+        3.0,
+    ),
+    ofdm(
+        "ac80mcs2",
+        "80 MHz · MCS2 · QPSK 3/4 · 87,8 Mbit/s",
+        4,
+        87750000.0,
+        75600000.0,
+        2.5,
+    ),
+    ofdm(
+        "ac80mcs3",
+        "80 MHz · MCS3 · 16-QAM 1/2 · 117 Mbit/s",
+        16,
+        117000000.0,
+        75600000.0,
+        3.0,
+    ),
+    ofdm(
+        "ac80mcs4",
+        "80 MHz · MCS4 · 16-QAM 3/4 · 176 Mbit/s",
+        16,
+        175500000.0,
+        75600000.0,
+        2.5,
+    ),
+    ofdm(
+        "ac80mcs5",
+        "80 MHz · MCS5 · 64-QAM 2/3 · 234 Mbit/s",
+        64,
+        234000000.0,
+        75600000.0,
+        2.7,
+    ),
+    ofdm(
+        "ac80mcs6",
+        "80 MHz · MCS6 · 64-QAM 3/4 · 263 Mbit/s",
+        64,
+        263250000.0,
+        75600000.0,
+        2.5,
+    ),
+    ofdm(
+        "ac80mcs7",
+        "80 MHz · MCS7 · 64-QAM 5/6 · 292 Mbit/s",
+        64,
+        292500000.0,
+        75600000.0,
+        2.0,
+    ),
+    ofdm(
+        "ac80mcs8",
+        "80 MHz · MCS8 · 256-QAM 3/4 · 351 Mbit/s",
+        256,
+        351000000.0,
+        75600000.0,
+        2.5,
+    ),
+    ofdm(
+        "ac80mcs9",
+        "80 MHz · MCS9 · 256-QAM 5/6 · 390 Mbit/s",
+        256,
+        390000000.0,
+        75600000.0,
+        2.0,
+    ),
+];
+
+const WIFI24_MODES: &[Mode] = &[
+    ofdm(
+        "n20mcs0",
+        "20 MHz · MCS0 · BPSK 1/2 · 6,5 Mbit/s",
+        2,
+        6500000.0,
+        16600000.0,
+        3.0,
+    ),
+    ofdm(
+        "n20mcs1",
+        "20 MHz · MCS1 · QPSK 1/2 · 13 Mbit/s",
+        4,
+        13000000.0,
+        16600000.0,
+        3.0,
+    ),
+    ofdm(
+        "n20mcs2",
+        "20 MHz · MCS2 · QPSK 3/4 · 19,5 Mbit/s",
+        4,
+        19500000.0,
+        16600000.0,
+        2.5,
+    ),
+    ofdm(
+        "n20mcs3",
+        "20 MHz · MCS3 · 16-QAM 1/2 · 26 Mbit/s",
+        16,
+        26000000.0,
+        16600000.0,
+        3.0,
+    ),
+    ofdm(
+        "n20mcs4",
+        "20 MHz · MCS4 · 16-QAM 3/4 · 39 Mbit/s",
+        16,
+        39000000.0,
+        16600000.0,
+        2.5,
+    ),
+    ofdm(
+        "n20mcs5",
+        "20 MHz · MCS5 · 64-QAM 2/3 · 52 Mbit/s",
+        64,
+        52000000.0,
+        16600000.0,
+        2.7,
+    ),
+    ofdm(
+        "n20mcs6",
+        "20 MHz · MCS6 · 64-QAM 3/4 · 58,5 Mbit/s",
+        64,
+        58500000.0,
+        16600000.0,
+        2.5,
+    ),
+    ofdm(
+        "n20mcs7",
+        "20 MHz · MCS7 · 64-QAM 5/6 · 65 Mbit/s",
+        64,
+        65000000.0,
+        16600000.0,
+        2.0,
+    ),
+    ofdm(
+        "n40mcs0",
+        "40 MHz · MCS0 · BPSK 1/2 · 13,5 Mbit/s",
+        2,
+        13500000.0,
+        35600000.0,
+        3.0,
+    ),
+    ofdm(
+        "n40mcs1",
+        "40 MHz · MCS1 · QPSK 1/2 · 27 Mbit/s",
+        4,
+        27000000.0,
+        35600000.0,
+        3.0,
+    ),
+    ofdm(
+        "n40mcs2",
+        "40 MHz · MCS2 · QPSK 3/4 · 40,5 Mbit/s",
+        4,
+        40500000.0,
+        35600000.0,
+        2.5,
+    ),
+    ofdm(
+        "n40mcs3",
+        "40 MHz · MCS3 · 16-QAM 1/2 · 54 Mbit/s",
+        16,
+        54000000.0,
+        35600000.0,
+        3.0,
+    ),
+    ofdm(
+        "n40mcs4",
+        "40 MHz · MCS4 · 16-QAM 3/4 · 81 Mbit/s",
+        16,
+        81000000.0,
+        35600000.0,
+        2.5,
+    ),
+    ofdm(
+        "n40mcs5",
+        "40 MHz · MCS5 · 64-QAM 2/3 · 108 Mbit/s",
+        64,
+        108000000.0,
+        35600000.0,
+        2.7,
+    ),
+    ofdm(
+        "n40mcs6",
+        "40 MHz · MCS6 · 64-QAM 3/4 · 122 Mbit/s",
+        64,
+        121500000.0,
+        35600000.0,
+        2.5,
+    ),
+    ofdm(
+        "n40mcs7",
+        "40 MHz · MCS7 · 64-QAM 5/6 · 135 Mbit/s",
+        64,
+        135000000.0,
+        35600000.0,
+        2.0,
+    ),
+];
+
 const ERP_TO_EIRP: f64 = 2.15;
 
 pub const BLE: Standard = Standard {
@@ -177,52 +655,11 @@ pub const ZIGBEE: Standard = Standard {
 
 pub const WIFI24: Standard = Standard {
     id: "wifi24",
-    name: "Wi-Fi 2,4 GHz (802.11n, 20 MHz)",
+    name: "Wi-Fi 2,4 GHz (802.11n)",
     f_lo: 2.400e9,
     f_hi: 2.4835e9,
     f0: 2.437e9,
-    modes: &[
-        digital(
-            "mcs0",
-            "MCS0 · BPSK 1/2 · 6,5 Mbit/s",
-            Digital::Ofdm(2),
-            6.5e6,
-            16.6e6,
-            3.0,
-            1e-5,
-            "Il modo più robusto: quello che resta ai bordi della copertura.",
-        ),
-        digital(
-            "mcs2",
-            "MCS2 · QPSK 3/4 · 19,5 Mbit/s",
-            Digital::Ofdm(4),
-            19.5e6,
-            16.6e6,
-            2.5,
-            1e-5,
-            "",
-        ),
-        digital(
-            "mcs4",
-            "MCS4 · 16-QAM 3/4 · 39 Mbit/s",
-            Digital::Ofdm(16),
-            39e6,
-            16.6e6,
-            2.5,
-            1e-5,
-            "",
-        ),
-        digital(
-            "mcs7",
-            "MCS7 · 64-QAM 5/6 · 65 Mbit/s",
-            Digital::Ofdm(64),
-            65e6,
-            16.6e6,
-            2.0,
-            1e-5,
-            "Il più veloce a 20 MHz con un flusso: chiede circa 25 dB di SNR.",
-        ),
-    ],
+    modes: WIFI24_MODES,
     eirp_max_dbm: 20.0,
     regulation: "ETSI EN 300 328: 100 mW EIRP nella banda 2,4 GHz",
     duty_cycle: None,
@@ -236,38 +673,7 @@ pub const WIFI5: Standard = Standard {
     f_lo: 5.470e9,
     f_hi: 5.725e9,
     f0: 5.6e9,
-    modes: &[
-        digital(
-            "ac20mcs0",
-            "20 MHz · MCS0 · BPSK 1/2 · 6,5 Mbit/s",
-            Digital::Ofdm(2),
-            6.5e6,
-            16.6e6,
-            3.0,
-            1e-5,
-            "",
-        ),
-        digital(
-            "ac80mcs4",
-            "80 MHz · MCS4 · 16-QAM 3/4 · 175 Mbit/s",
-            Digital::Ofdm(16),
-            175.5e6,
-            76e6,
-            2.5,
-            1e-5,
-            "",
-        ),
-        digital(
-            "ac80mcs9",
-            "80 MHz · MCS9 · 256-QAM 5/6 · 390 Mbit/s",
-            Digital::Ofdm(256),
-            390e6,
-            76e6,
-            2.0,
-            1e-5,
-            "Serve un SNR di oltre 30 dB: solo con antenne direttive e vista libera.",
-        ),
-    ],
+    modes: WIFI5_MODES,
     eirp_max_dbm: 30.0,
     regulation: "ETSI EN 301 893: 1 W EIRP tra 5470 e 5725 MHz, con DFS e TPC",
     duty_cycle: None,
@@ -514,6 +920,50 @@ pub const CUSTOM: Standard = Standard {
 pub const STANDARDS: [Standard; 9] = [
     BLE, ZIGBEE, WIFI24, WIFI5, LORA, ISM433, PMR446, LTEM, CUSTOM,
 ];
+
+/// I rapporti di codice che si possono scegliere nel modo personalizzato: (rapporto,
+/// nome, guadagno di codifica stimato in dB). Sono i codici convoluzionali del Wi-Fi
+/// (vincolo 7, decodifica di Viterbi), con i guadagni usati anche nei modi dello standard.
+pub const CODE_RATES: [(f64, &str, f64); 5] = [
+    (1.0, "senza codice", 0.0),
+    (5.0 / 6.0, "codice 5/6", 2.0),
+    (0.75, "codice 3/4", 2.5),
+    (2.0 / 3.0, "codice 2/3", 2.7),
+    (0.5, "codice 1/2", 3.0),
+];
+
+/// Il guadagno di codifica (dB) del rapporto di codice più vicino.
+pub fn code_gain(r: f64) -> f64 {
+    CODE_RATES
+        .iter()
+        .min_by(|a, b| (a.0 - r).abs().total_cmp(&(b.0 - r).abs()))
+        .map(|c| c.2)
+        .unwrap_or(0.0)
+}
+
+/// Il nome del rapporto di codice più vicino.
+pub fn code_name(r: f64) -> &'static str {
+    CODE_RATES
+        .iter()
+        .min_by(|a, b| (a.0 - r).abs().total_cmp(&(b.0 - r).abs()))
+        .map(|c| c.1)
+        .unwrap_or("")
+}
+
+/// Il modo di un ponte Wi-Fi con larghezza di canale `w` (MHz) e indice `mcs`.
+pub fn wifi_id(standard: &str, w: u32, mcs: u32) -> String {
+    match standard {
+        "wifi24" => format!("n{w}mcs{mcs}"),
+        _ => format!("ac{w}mcs{mcs}"),
+    }
+}
+
+/// Larghezza di canale (MHz) e MCS di un modo Wi-Fi (`ac80mcs4` → (80, 4)).
+pub fn wifi_parts(id: &str) -> Option<(u32, u32)> {
+    let rest = id.strip_prefix("ac").or_else(|| id.strip_prefix('n'))?;
+    let (w, m) = rest.split_once("mcs")?;
+    Some((w.parse().ok()?, m.parse().ok()?))
+}
 
 pub fn by_id(id: &str) -> Option<&'static Standard> {
     STANDARDS.iter().find(|s| s.id == id)

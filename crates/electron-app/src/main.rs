@@ -701,13 +701,30 @@ impl App {
             app.overlay = None;
             let n = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok());
             if let Some(e) = n("ELECTRON_PROGETTA_ESEMPIO") {
-                app.guide.update(guide::scenario(e));
+                let _ = app.guide.update(guide::scenario(e));
+            }
+            // ELECTRON_PROGETTA_PROFILO=file.gpx carica un profilo del terreno.
+            if let Ok(f) = std::env::var("ELECTRON_PROGETTA_PROFILO") {
+                let _ = app.guide.update(guide::profile_file(&f));
             }
             if let Some(p) = n("ELECTRON_PASSO") {
-                app.guide.update(guide::step(p));
+                let _ = app.guide.update(guide::step(p));
             }
-            if std::env::var("ELECTRON_PROGETTA_VISTA").as_deref() == Ok("shannon") {
-                app.guide.update(guide::shannon());
+            match std::env::var("ELECTRON_PROGETTA_VISTA").as_deref() {
+                Ok("shannon") => {
+                    let _ = app.guide.update(guide::shannon());
+                }
+                Ok("costellazione") => {
+                    let _ = app.guide.update(guide::constellation());
+                }
+                Ok("costellazione-limite") => {
+                    let _ = app.guide.update(guide::constellation());
+                    let _ = app.guide.update(guide::cloud_at_limit());
+                }
+                Ok("attenuazione") => {
+                    let _ = app.guide.update(guide::profile_view(false));
+                }
+                _ => {}
             }
         }
         if area == "trasformatore" || area == "motori" {
@@ -1590,10 +1607,11 @@ impl App {
             Message::Industry(m) => return self.industry.update(m),
             Message::Guide(m) => {
                 let before = self.guide.sheet();
-                self.guide.update(m);
+                let task = self.guide.update(m);
                 if self.panel == Panel::Theory && self.guide.sheet() != before {
                     self.set_sheet(self.guide.sheet());
                 }
+                return task;
             }
             Message::Install(m) => return self.install.update(m),
             Message::Plc(m) => return self.plc.update(m),
