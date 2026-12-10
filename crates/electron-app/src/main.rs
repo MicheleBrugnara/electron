@@ -854,6 +854,10 @@ impl App {
             if let Some(e) = n("ELECTRON_IMPIANTI_ESEMPIO") {
                 app.plant.update(plant::example(e));
             }
+            // ELECTRON_LINEA_PROGETTA=1 preme "Scegli sezione e protezione".
+            if std::env::var("ELECTRON_LINEA_PROGETTA").is_ok() {
+                app.plant.update(plant::Msg::Line(plant::line::Msg::Design));
+            }
         }
         // ELECTRON_AREA=segnali apre l'area segnali; ELECTRON_SEGNALI=n sceglie lo strumento
         // (0 filtri, 1 piano Z, 2 FFT, 3 spettrogramma, 4 wavelet, 5 campionamento, 6 convoluzione, 7 il tuo segnale),

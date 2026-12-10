@@ -3,7 +3,7 @@
 //!
 //! I calcoli sono nel crate `electron-power` (moduli `protection` e `cable`).
 
-mod line;
+pub mod line;
 mod protections;
 mod rcd;
 mod tcc;

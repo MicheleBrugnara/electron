@@ -153,6 +153,7 @@ impl std::fmt::Display for Posa {
             Method::Conduit => "In tubo",
             Method::Wall => "A parete",
             Method::Tray => "Su passerella",
+            Method::Buried => "Interrato",
         })
     }
 }

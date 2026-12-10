@@ -167,6 +167,7 @@ choice!(PosaC, Method, |m: Method| match m {
     Method::Conduit => "In tubo".to_string(),
     Method::Wall => "A parete".to_string(),
     Method::Tray => "Su passerella".to_string(),
+    Method::Buried => "Interrato".to_string(),
 });
 
 #[derive(Debug, Clone)]
