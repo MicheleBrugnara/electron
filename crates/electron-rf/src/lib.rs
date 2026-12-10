@@ -17,7 +17,9 @@
 //!   Fresnel e margini di evanescenza;
 //! - [`modulation`]: BER delle modulazioni digitali, SNR delle analogiche, capacità di
 //!   Shannon;
-//! - [`cascade`]: guadagno, cifra di rumore e IIP3 di una catena (formula di Friis).
+//! - [`cascade`]: guadagno, cifra di rumore e IIP3 di una catena (formula di Friis);
+//! - [`tline`]: linee di trasmissione: Z0 dalla geometria, perdite, riflessioni, onda
+//!   stazionaria e risposta al gradino.
 
 pub mod antenna;
 pub mod cascade;
@@ -29,6 +31,7 @@ pub mod network;
 pub mod propagation;
 pub mod smith;
 pub mod spectrum;
+pub mod tline;
 pub mod touchstone;
 pub mod twoport;
 
