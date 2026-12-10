@@ -107,6 +107,14 @@ pub enum Workspace {
     Guide,
 }
 
+impl Workspace {
+    /// Le aree raccolte sotto "Trasmissione": RF e antenne, progetto del collegamento
+    /// radio.
+    pub fn transmission(self) -> bool {
+        matches!(self, Workspace::Rf | Workspace::Guide)
+    }
+}
+
 /// Le finestre sovrapposte dell'aiuto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overlay {
@@ -443,6 +451,8 @@ pub struct App {
     /// lo commuta.
     press_toggle: Option<ComponentId>,
     workspace: Workspace,
+    /// L'ultima sezione aperta di "Trasmissione", per tornarci dalla barra in alto.
+    tx_last: Workspace,
     rf: rf::RfState,
     power: power::PowerState,
     plant: plant::PlantState,
@@ -560,6 +570,7 @@ impl App {
             show_instruments: true,
             press_toggle: None,
             workspace: Workspace::Schema,
+            tx_last: Workspace::Rf,
             rf: rf::RfState::default(),
             power: power::PowerState::default(),
             plant: plant::PlantState::default(),
@@ -878,6 +889,9 @@ impl App {
             } else {
                 app.power.update(power::correct_single(rifasa));
             }
+        }
+        if app.workspace.transmission() {
+            app.tx_last = app.workspace;
         }
         // L'esempio aperto all'avvio è il punto di partenza: non si annulla.
         app.history = history::History::new(&app.schematic);
@@ -1596,6 +1610,9 @@ impl App {
         match message {
             Message::ShowWorkspace(w) => {
                 self.workspace = w;
+                if w.transmission() {
+                    self.tx_last = w;
+                }
                 self.overlay = None;
                 // La teoria aperta segue l'area: se la scheda non c'entra, si passa a
                 // quella dello strumento aperto.
@@ -2330,9 +2347,15 @@ impl App {
                 .height(Length::Fill)
                 .style(theme::divider)
         };
+        let tx_bar: Element<'_, Message> = if self.workspace.transmission() {
+            column![self.view_tx_bar(), widgets::hrule()].into()
+        } else {
+            space().height(0).into()
+        };
         let main: Element<'_, Message> = column![
             self.view_top_bar(),
             widgets::hrule(),
+            tx_bar,
             row![
                 left,
                 vline(),
@@ -2357,10 +2380,70 @@ impl App {
         }
     }
 
+    /// La barra delle sezioni di "Trasmissione": dalla teoria e dagli strumenti RF al
+    /// progetto guidato del collegamento.
+    fn view_tx_bar(&self) -> Element<'_, Message> {
+        let tab = |label: &'static str, sub: &'static str, glyph, w: Workspace| {
+            let active = self.workspace == w;
+            button(
+                row![
+                    icons::icon(
+                        glyph,
+                        14.0,
+                        if active {
+                            icons::Tone::Accent
+                        } else {
+                            icons::Tone::Normal
+                        }
+                    ),
+                    text(label).size(theme::TEXT_SM).font(theme::SANS_MEDIUM),
+                    text(sub).size(theme::TEXT_XS).style(theme::text_muted),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 10])
+            .style(theme::tab(active))
+            .on_press(Message::ShowWorkspace(w))
+        };
+        container(
+            row![
+                text("TRASMISSIONE")
+                    .size(theme::TEXT_XS)
+                    .font(theme::SANS_SEMIBOLD)
+                    .style(theme::text_muted),
+                space::horizontal().width(theme::SPACE_MD),
+                tab(
+                    "RF e antenne",
+                    "Smith · LNA · spettro · antenne",
+                    icons::Glyph::Smith,
+                    Workspace::Rf
+                ),
+                tab(
+                    "Progetta un collegamento radio",
+                    "dalle specifiche ai componenti",
+                    icons::Glyph::Sparkle,
+                    Workspace::Guide
+                ),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .padding([4, 12])
+        .width(Length::Fill)
+        .style(theme::toolbar)
+        .into()
+    }
+
     /// Il selettore tra lo schema e l'area RF.
     fn view_workspace_switch(&self) -> Element<'_, Message> {
         let tab = |label: &'static str, glyph, w: Workspace| {
-            let active = self.workspace == w;
+            // "Trasmissione" raccoglie più aree: è accesa su ognuna e riapre l'ultima.
+            let (active, w) = if w.transmission() {
+                (self.workspace.transmission(), self.tx_last)
+            } else {
+                (self.workspace == w, w)
+            };
             button(
                 row![
                     icons::icon(
@@ -2384,14 +2467,13 @@ impl App {
         container(
             row![
                 tab("Schema", icons::Glyph::Wire, Workspace::Schema),
-                tab("RF", icons::Glyph::Antenna, Workspace::Rf),
+                tab("Trasmissione", icons::Glyph::Antenna, Workspace::Rf),
                 tab("Elettrotecnica", icons::Glyph::Sine, Workspace::Power),
                 tab("Impianti", icons::Glyph::Breaker, Workspace::Plant),
                 tab("Schemi", icons::Glyph::Sheet, Workspace::Install),
                 tab("Segnali", icons::Glyph::Wave, Workspace::Dsp),
                 tab("PLC", icons::Glyph::Ladder, Workspace::Plc),
                 tab("Industria e FV", icons::Glyph::Solar, Workspace::Industry),
-                tab("Progetta", icons::Glyph::Sparkle, Workspace::Guide),
             ]
             .spacing(2),
         )
@@ -2625,10 +2707,10 @@ impl App {
                         "Elettrotecnica · motori"
                     }
                     _ => match self.rf.tool() {
-                        rf::RfTool::Matching => "Progetto RF · reti di adattamento",
-                        rf::RfTool::Lna => "Progetto RF · amplificatore a basso rumore",
-                        rf::RfTool::Spectrum => "Progetto RF · analisi spettrale",
-                        rf::RfTool::Antenna => "Progetto RF · antenne",
+                        rf::RfTool::Matching => "Trasmissione · RF · reti di adattamento",
+                        rf::RfTool::Lna => "Trasmissione · RF · amplificatore a basso rumore",
+                        rf::RfTool::Spectrum => "Trasmissione · RF · analisi spettrale",
+                        rf::RfTool::Antenna => "Trasmissione · RF · antenne",
                     },
                 })
                 .size(theme::TEXT_SM)
