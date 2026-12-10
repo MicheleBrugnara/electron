@@ -38,6 +38,7 @@ impl std::fmt::Display for Posa {
             Method::Conduit => "In tubo, a parete o sotto traccia",
             Method::Wall => "Multipolare fissato a parete",
             Method::Tray => "Multipolare su passerella, in aria",
+            Method::Buried => "Multipolare in tubo interrato",
         })
     }
 }
@@ -55,6 +56,10 @@ impl std::fmt::Display for Section {
     }
 }
 
+/// Caduta di tensione all'avviamento oltre la quale un motore fatica a partire: non è un
+/// limite di norma, è la regola pratica dei costruttori.
+const START_DROP_LIMIT_PCT: f64 = 10.0;
+
 /// Un esempio di linea.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Example {
@@ -64,6 +69,10 @@ pub struct Example {
     pf: f64,
     length: f64,
     device: Choice,
+    insulation: Insulation,
+    method: Method,
+    /// Corrente di spunto all'avviamento, in A (0 = nessun motore).
+    start: f64,
 }
 
 impl std::fmt::Display for Example {
@@ -72,7 +81,7 @@ impl std::fmt::Display for Example {
     }
 }
 
-pub const EXAMPLES: [Example; 4] = [
+pub const EXAMPLES: [Example; 5] = [
     Example {
         label: "Prese di un appartamento, 3 kW, 25 m",
         three_phase: false,
@@ -83,6 +92,9 @@ pub const EXAMPLES: [Example; 4] = [
             kind: Kind::Breaker(Curve::C),
             rating: 16.0,
         },
+        insulation: Insulation::Pvc,
+        method: Method::Conduit,
+        start: 0.0,
     },
     Example {
         label: "Piano a induzione, 7 kW, 15 m",
@@ -94,6 +106,9 @@ pub const EXAMPLES: [Example; 4] = [
             kind: Kind::Breaker(Curve::C),
             rating: 32.0,
         },
+        insulation: Insulation::Pvc,
+        method: Method::Conduit,
+        start: 0.0,
     },
     Example {
         label: "Pompa di calore trifase, 9 kW, 40 m",
@@ -105,6 +120,9 @@ pub const EXAMPLES: [Example; 4] = [
             kind: Kind::Breaker(Curve::C),
             rating: 16.0,
         },
+        insulation: Insulation::Pvc,
+        method: Method::Conduit,
+        start: 0.0,
     },
     Example {
         label: "Box in fondo al giardino, 2 kW, 90 m",
@@ -116,6 +134,25 @@ pub const EXAMPLES: [Example; 4] = [
             kind: Kind::Breaker(Curve::C),
             rating: 10.0,
         },
+        insulation: Insulation::Pvc,
+        method: Method::Conduit,
+        start: 0.0,
+    },
+    // Motore del cancello oggi, faro e insegna domani: 800 W in tutto, cavo FG16OR16
+    // in tubo interrato. Lo spunto del motore (3-4 volte la nominale) si somma alle luci.
+    Example {
+        label: "Cancello del podere, 800 W, 500 m interrato",
+        three_phase: false,
+        p: 800.0,
+        pf: 0.9,
+        length: 500.0,
+        device: Choice {
+            kind: Kind::Breaker(Curve::C),
+            rating: 10.0,
+        },
+        insulation: Insulation::Epr,
+        method: Method::Buried,
+        start: 10.0,
     },
 ];
 
@@ -130,6 +167,7 @@ pub enum Msg {
     Method(Posa),
     TAmb(String),
     Circuits(String),
+    Start(String),
     Section(Section),
     Device(Choice),
     Design,
@@ -144,6 +182,7 @@ pub struct LineState {
     method: Method,
     t_amb: String,
     circuits: String,
+    start: String,
     section: f64,
     device: Choice,
     note: Option<String>,
@@ -160,6 +199,7 @@ impl Default for LineState {
             method: Method::Conduit,
             t_amb: "30".into(),
             circuits: "1".into(),
+            start: String::new(),
             section: 2.5,
             device: EXAMPLES[0].device,
             note: None,
@@ -185,6 +225,14 @@ impl LineState {
         self.pf = format!("{}", e.pf);
         self.length = format!("{}", e.length);
         self.device = e.device;
+        self.insulation = e.insulation;
+        self.method = e.method;
+        self.t_amb = format!("{}", e.method.reference_temperature());
+        self.start = if e.start > 0.0 {
+            format!("{}", e.start)
+        } else {
+            String::new()
+        };
         self.section = 2.5;
         self.note = None;
     }
@@ -222,7 +270,16 @@ impl LineState {
             Msg::Pf(s) => self.pf = s,
             Msg::Length(s) => self.length = s,
             Msg::Insulation(i) => self.insulation = i.0,
-            Msg::Method(p) => self.method = p.0,
+            Msg::Method(p) => {
+                // Il terreno è più fresco dell'aria: si passa al riferimento della posa
+                // se la temperatura era ancora quella di tabella.
+                let old = self.method.reference_temperature();
+                if within(&self.t_amb, -20.0, 60.0) == Some(old) {
+                    self.t_amb = format!("{}", p.0.reference_temperature());
+                }
+                self.method = p.0;
+            }
+            Msg::Start(s) => self.start = s,
             Msg::TAmb(s) => self.t_amb = s,
             Msg::Circuits(s) => self.circuits = s,
             Msg::Section(s) => self.section = s.0,
@@ -290,6 +347,13 @@ impl LineState {
                     .style(theme::text_secondary),
             );
         }
+        col = col.push(field_row(
+            "Spunto motore (vuoto se non c'è)",
+            &self.start,
+            self.start.trim().is_empty() || positive(&self.start).is_some(),
+            "A",
+            |s| m(Msg::Start(s)),
+        ));
 
         col = col.push(space::vertical().height(6));
         col = col.push(widgets::section("Cavo"));
@@ -319,7 +383,11 @@ impl LineState {
             .text_size(theme::TEXT_SM),
         );
         col = col.push(field_row(
-            "Temperatura ambiente",
+            if self.method == Method::Buried {
+                "Temperatura del terreno"
+            } else {
+                "Temperatura ambiente"
+            },
             &self.t_amb,
             within(&self.t_amb, -20.0, 60.0).is_some(),
             "°C",
@@ -469,7 +537,7 @@ impl LineState {
                 dashed: true,
             });
             drop.header = format!(
-                "Caduta di tensione con {} in funzione della lunghezza",
+                "Caduta di tensione con {} lungo la linea",
                 format_si(l.ib, "A")
             );
         }
@@ -571,6 +639,20 @@ impl LineState {
                 num(DROP_LIMIT_PCT, 0)
             ),
         ));
+        if let Some(i_start) = positive(&self.start) {
+            let d_start = l.drop_pct_at(i_start.max(l.ib));
+            k = k.push(check_row(
+                d_start <= START_DROP_LIMIT_PCT,
+                format!("All'avviamento {} %", num(d_start, 1)),
+                format!(
+                    "Con lo spunto di {} la tensione al motore scende a {}: \
+                     sopra il {} % il motore fatica a partire",
+                    format_si(i_start, "A"),
+                    format_si(l.voltage() * (1.0 - d_start / 100.0), "V"),
+                    num(START_DROP_LIMIT_PCT, 0)
+                ),
+            ));
+        }
         k = k.push(check_row(
             c.thermal_ok,
             "Il cavo regge il corto in fondo alla linea".into(),
@@ -604,17 +686,17 @@ impl LineState {
         let k = column![
             title("Portata del cavo".into()),
             kv(
-                "Portata a 30 °C",
+                if l.method == Method::Buried {
+                    "Portata con terreno a 20 °C"
+                } else {
+                    "Portata con aria a 30 °C"
+                },
                 format_si(
-                    c.iz / cable::temperature_factor(l.insulation, l.t_amb)
-                        / cable::grouping_factor(l.circuits),
+                    c.iz / l.temperature_factor() / cable::grouping_factor(l.circuits),
                     "A"
                 )
             ),
-            kv(
-                "Fattore temperatura",
-                num(cable::temperature_factor(l.insulation, l.t_amb), 2)
-            ),
+            kv("Fattore temperatura", num(l.temperature_factor(), 2)),
             kv(
                 "Fattore raggruppamento",
                 num(cable::grouping_factor(l.circuits), 2)

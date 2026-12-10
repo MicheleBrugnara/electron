@@ -44,13 +44,23 @@ pub enum Method {
     Wall,
     /// E: cavo multipolare in aria libera o su passerella forata.
     Tray,
+    /// D1: cavo multipolare in tubo interrato (terreno a 20 °C, 2,5 K·m/W).
+    Buried,
 }
 
 impl Method {
-    pub const ALL: [Method; 3] = [Method::Conduit, Method::Wall, Method::Tray];
+    pub const ALL: [Method; 4] = [Method::Conduit, Method::Wall, Method::Tray, Method::Buried];
+
+    /// La temperatura (dell'aria o del terreno) a cui valgono le portate di tabella.
+    pub fn reference_temperature(&self) -> f64 {
+        match self {
+            Method::Buried => 20.0,
+            _ => 30.0,
+        }
+    }
 }
 
-/// Portate a 30 °C in A per le sezioni di [`SECTIONS`].
+/// Portate in A per le sezioni di [`SECTIONS`], a 30 °C in aria o a 20 °C nel terreno.
 fn base_iz(ins: Insulation, method: Method, three_loaded: bool) -> [f64; 12] {
     use Insulation::*;
     use Method::*;
@@ -91,14 +101,32 @@ fn base_iz(ins: Insulation, method: Method, three_loaded: bool) -> [f64; 12] {
         (Epr, Tray, true) => [
             23., 32., 42., 54., 75., 100., 127., 158., 192., 246., 298., 346.,
         ],
+        (Pvc, Buried, false) => [
+            22., 29., 37., 46., 60., 78., 99., 119., 140., 173., 204., 231.,
+        ],
+        (Pvc, Buried, true) => [
+            18., 24., 30., 38., 50., 64., 82., 98., 116., 143., 169., 192.,
+        ],
+        (Epr, Buried, false) => [
+            25., 33., 43., 53., 71., 91., 116., 139., 164., 203., 239., 271.,
+        ],
+        (Epr, Buried, true) => [
+            21., 28., 36., 44., 58., 75., 96., 115., 135., 167., 197., 223.,
+        ],
     }
 }
 
-/// Fattore di correzione per la temperatura ambiente.
+/// Fattore di correzione per la temperatura ambiente (aria a 30 °C di riferimento).
 pub fn temperature_factor(ins: Insulation, t_amb: f64) -> f64 {
+    temperature_factor_ref(ins, t_amb, 30.0)
+}
+
+/// Fattore di correzione rispetto a una temperatura di riferimento: 30 °C in aria,
+/// 20 °C per il terreno.
+pub fn temperature_factor_ref(ins: Insulation, t_amb: f64, t_ref: f64) -> f64 {
     let tmax = ins.max_temperature();
-    // k = √((θmax − θa)/(θmax − 30)): è la formula da cui vengono le tabelle.
-    ((tmax - t_amb) / (tmax - 30.0)).max(0.0).sqrt()
+    // k = √((θmax − θa)/(θmax − θref)): è la formula da cui vengono le tabelle.
+    ((tmax - t_amb) / (tmax - t_ref)).max(0.0).sqrt()
 }
 
 /// Fattore di correzione per più circuiti raggruppati (in fascio o in tubo).
@@ -180,8 +208,17 @@ impl Line {
             .position(|s| (*s - self.section).abs() < 1e-9)
             .unwrap_or(0);
         base_iz(self.insulation, self.method, self.three_phase)[i]
-            * temperature_factor(self.insulation, self.t_amb)
+            * self.temperature_factor()
             * grouping_factor(self.circuits)
+    }
+
+    /// Correzione per la temperatura, riferita all'aria o al terreno secondo la posa.
+    pub fn temperature_factor(&self) -> f64 {
+        temperature_factor_ref(
+            self.insulation,
+            self.t_amb,
+            self.method.reference_temperature(),
+        )
     }
 
     /// Resistenza di un conduttore alla temperatura di servizio, in Ω/m.
@@ -196,6 +233,16 @@ impl Line {
         let sin = (1.0 - self.pf * self.pf).max(0.0).sqrt();
         let dv = k * self.length * self.ib * (self.r_per_m() * self.pf + X_PER_M * sin);
         dv / self.voltage() * 100.0
+    }
+
+    /// Caduta di tensione percentuale con una corrente diversa da Ib, per esempio lo
+    /// spunto di un motore all'avviamento (stesso cos φ, stima prudente).
+    pub fn drop_pct_at(&self, current: f64) -> f64 {
+        Line {
+            ib: current,
+            ..*self
+        }
+        .drop_pct()
     }
 
     /// Corrente di corto circuito minima in fondo alla linea, tra fase e neutro (o fase e
@@ -303,6 +350,51 @@ mod tests {
         };
         let c = l.check(&Device::Fuse { rating: 25.0 });
         assert!(!c.coordination || !c.overload);
+    }
+
+    #[test]
+    fn il_cancello_a_500_m_vuole_10_mm2() {
+        // 800 W monofase, cos φ 0,9, 500 m in tubo interrato: Ib ≈ 3,9 A.
+        let l = Line {
+            three_phase: false,
+            ib: 800.0 / (230.0 * 0.9),
+            pf: 0.9,
+            length: 500.0,
+            section: 6.0,
+            insulation: Insulation::Epr,
+            method: Method::Buried,
+            t_amb: 20.0,
+            circuits: 1,
+        };
+        assert!(l.drop_pct() > 4.0, "6 mm²: {}", l.drop_pct());
+        let l10 = Line { section: 10.0, ..l };
+        assert!(l10.drop_pct() < 4.0, "10 mm²: {}", l10.drop_pct());
+        assert!((l10.iz() - 71.0).abs() < 1e-9);
+        let make = |r| Device::Breaker {
+            rating: r,
+            curve: Curve::C,
+        };
+        let (s, _) = design(&l, make, false).unwrap();
+        assert_eq!(s, 10.0);
+        // Lo spunto pesa sulla caduta in proporzione alla corrente.
+        assert!((l10.drop_pct_at(2.0 * l10.ib) - 2.0 * l10.drop_pct()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn interrato_si_corregge_a_20_gradi() {
+        let l = Line {
+            three_phase: false,
+            ib: 10.0,
+            pf: 1.0,
+            length: 10.0,
+            section: 2.5,
+            insulation: Insulation::Pvc,
+            method: Method::Buried,
+            t_amb: 20.0,
+            circuits: 1,
+        };
+        assert!((l.temperature_factor() - 1.0).abs() < 1e-12);
+        assert!((l.iz() - 29.0).abs() < 1e-9);
     }
 
     #[test]
