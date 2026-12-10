@@ -60,6 +60,110 @@ impl Method {
     }
 }
 
+/// Un tipo di cavo da catalogo (sigla CEI-UNEL 35011 e regolamento CPR).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CableType {
+    /// La sigla, per esempio "FG16OR16".
+    pub code: &'static str,
+    /// Tensione nominale U0/U.
+    pub voltage: &'static str,
+    pub insulation: Insulation,
+    /// Ha una guaina esterna (serve per posarlo a vista, su passerella o interrato).
+    pub sheathed: bool,
+    /// Si trova anche multipolare.
+    pub multicore: bool,
+    /// Le pose ammesse.
+    pub methods: &'static [Method],
+    /// A cosa serve, in una riga.
+    pub note: &'static str,
+}
+
+impl CableType {
+    pub fn allows(&self, method: Method) -> bool {
+        self.methods.contains(&method)
+    }
+
+    /// Il cavo più comune per un isolante e una posa.
+    pub fn typical(ins: Insulation, method: Method) -> &'static CableType {
+        let code = match (ins, method) {
+            (Insulation::Pvc, Method::Conduit) => "FS17",
+            (Insulation::Pvc, _) => "FROR",
+            (Insulation::Epr, Method::Conduit) => "FG17",
+            (Insulation::Epr, _) => "FG16OR16",
+        };
+        CABLE_TYPES.iter().find(|c| c.code == code).unwrap()
+    }
+}
+
+const ALL_METHODS: &[Method] = &[Method::Conduit, Method::Wall, Method::Tray, Method::Buried];
+
+/// I cavi da impianto più usati in Italia, in rame.
+pub const CABLE_TYPES: [CableType; 7] = [
+    CableType {
+        code: "FS17",
+        voltage: "450/750 V",
+        insulation: Insulation::Pvc,
+        sheathed: false,
+        multicore: false,
+        methods: &[Method::Conduit],
+        note: "Unipolare senza guaina (ex N07V-K): solo in tubo o canale, in ambienti ordinari.",
+    },
+    CableType {
+        code: "FG17",
+        voltage: "450/750 V",
+        insulation: Insulation::Epr,
+        sheathed: false,
+        multicore: false,
+        methods: &[Method::Conduit],
+        note: "Unipolare senza guaina in gomma HEPR, bassa emissione di fumi: in tubo nei luoghi pubblici.",
+    },
+    CableType {
+        code: "FROR",
+        voltage: "450/750 V",
+        insulation: Insulation::Pvc,
+        sheathed: true,
+        multicore: true,
+        methods: &[Method::Conduit, Method::Wall, Method::Tray],
+        note: "Multipolare con guaina in PVC per interni: a parete, in tubo, su passerella. Non interrato.",
+    },
+    CableType {
+        code: "FG16R16",
+        voltage: "0,6/1 kV",
+        insulation: Insulation::Epr,
+        sheathed: true,
+        multicore: false,
+        methods: ALL_METHODS,
+        note: "Unipolare con guaina (ex FG7R): ovunque, anche in tubo interrato e all'esterno.",
+    },
+    CableType {
+        code: "FG16OR16",
+        voltage: "0,6/1 kV",
+        insulation: Insulation::Epr,
+        sheathed: true,
+        multicore: true,
+        methods: ALL_METHODS,
+        note: "Multipolare con guaina (ex FG7OR): il cavo da esterno e da interrare in tubo.",
+    },
+    CableType {
+        code: "FG18OM16",
+        voltage: "0,6/1 kV",
+        insulation: Insulation::Epr,
+        sheathed: true,
+        multicore: true,
+        methods: ALL_METHODS,
+        note: "Multipolare senza alogeni (guaina M16): per luoghi pubblici e vie di fuga.",
+    },
+    CableType {
+        code: "FG7OR",
+        voltage: "0,6/1 kV",
+        insulation: Insulation::Epr,
+        sheathed: true,
+        multicore: true,
+        methods: ALL_METHODS,
+        note: "Sigla vecchia, prima del regolamento CPR (2017): oggi si compra FG16OR16.",
+    },
+];
+
 /// Portate in A per le sezioni di [`SECTIONS`], a 30 °C in aria o a 20 °C nel terreno.
 fn base_iz(ins: Insulation, method: Method, three_loaded: bool) -> [f64; 12] {
     use Insulation::*;
@@ -378,6 +482,22 @@ mod tests {
         assert_eq!(s, 10.0);
         // Lo spunto pesa sulla caduta in proporzione alla corrente.
         assert!((l10.drop_pct_at(2.0 * l10.ib) - 2.0 * l10.drop_pct()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn i_cavi_senza_guaina_non_si_interrano() {
+        let fs17 = CableType::typical(Insulation::Pvc, Method::Conduit);
+        assert_eq!(fs17.code, "FS17");
+        assert!(!fs17.allows(Method::Buried));
+        let fg = CableType::typical(Insulation::Epr, Method::Buried);
+        assert_eq!(fg.code, "FG16OR16");
+        assert!(fg.allows(Method::Buried));
+        for c in CABLE_TYPES {
+            assert_eq!(
+                c.allows(Method::Buried),
+                c.sheathed && c.voltage == "0,6/1 kV"
+            );
+        }
     }
 
     #[test]
