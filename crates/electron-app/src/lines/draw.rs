@@ -406,6 +406,8 @@ pub struct LinkSketch {
     pub stages: Vec<Stage>,
     pub unit: &'static str,
     pub header: String,
+    /// Un livello minimo da segnare (la sensibilità del ricevitore), con etichetta.
+    pub floor: Option<(f64, String)>,
 }
 
 impl LinkSketch {
@@ -500,12 +502,30 @@ impl LinkSketch {
         let (lo, hi) = self.stages.iter().fold((f64::MAX, f64::MIN), |a, s| {
             (a.0.min(s.level), a.1.max(s.level))
         });
+        let lo = self.floor.as_ref().map_or(lo, |f| lo.min(f.0));
         // Almeno 10 dB di scala: un dB perso non deve sembrare un precipizio.
         let span = (hi - lo).max(10.0);
         let yv = |v: f64| top + 16.0 + ((hi - v) / span) as f32 * (bottom - top - 32.0);
         let n = self.stages.len();
         let w = (bounds.width - 60.0) / n as f32;
         let accent = ink(theme, theme::CHANNELS[0]);
+        if let Some((v, label)) = &self.floor {
+            let y = yv(*v);
+            let red = ink(theme, Color::from_rgb(0.98, 0.45, 0.45));
+            f.stroke(
+                &Path::line(Point::new(30.0, y), Point::new(bounds.width - 30.0, y)),
+                dashed(red, 1.2),
+            );
+            txt(
+                f,
+                label,
+                Point::new(bounds.width - 34.0, y - 10.0),
+                red,
+                11.0,
+                theme::SANS_MEDIUM,
+                A::Right,
+            );
+        }
         let mut prev: Option<Point> = None;
         for (i, s) in self.stages.iter().enumerate() {
             let xa = 30.0 + i as f32 * w;

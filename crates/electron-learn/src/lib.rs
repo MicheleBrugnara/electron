@@ -275,6 +275,11 @@ pub const SHEETS: &[Sheet] = &[
         body: include_str!("../schede/linee-trasmissione.md"),
     },
     Sheet {
+        id: "fibra-ottica",
+        title: "Fibra ottica: modi, attenuazione, dispersione, moduli",
+        body: include_str!("../schede/fibra-ottica.md"),
+    },
+    Sheet {
         id: "pcb",
         title: "Dalla simulazione al PCB",
         body: include_str!("../schede/pcb.md"),
