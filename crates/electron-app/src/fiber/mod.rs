@@ -22,6 +22,7 @@ use iced::{Alignment, Color, Element, Length};
 
 use electron_guide::fiber::parts::{self, Fiber, FIBERS, MODULES};
 use electron_guide::fiber::physics::{self, Attenuation, BANDS};
+use electron_guide::fiber::site::{self as gs, Laying};
 use electron_guide::fiber::{self as gf, Design, Rate, Specs, STEPS};
 use electron_guide::{num, Status};
 
@@ -31,7 +32,7 @@ use crate::lines::draw::{LinkSketch, Stage};
 use crate::power::{card, field_row, kv, title};
 use crate::rf::{number, segmented, thin};
 use crate::{icons, theme, widgets, Message};
-use draw::{FiberView, Pulses};
+use draw::{ConduitView, FiberView, Pulses, SiteSketch};
 
 pub const SHEETS: &[&str] = &["fibra-ottica"];
 
@@ -55,6 +56,13 @@ pub enum Field {
     Conn,
     Splices,
     Margin,
+    Conduit,
+    OtherCable,
+    Cameras,
+    Ptz,
+    Intercoms,
+    Aps,
+    TMin,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +155,7 @@ pub enum Msg {
     Step(usize),
     Rate(Rate),
     Single(bool),
+    Laying(Laying),
     FixFiber(FixFiber),
     FixModule(FixModule),
     /// Fissa fibra e modulo insieme (una riga della tabella).
@@ -256,6 +265,13 @@ impl FiberState {
         self.set(Field::Conn, s.connectors as f64);
         self.set(Field::Splices, s.splices as f64);
         self.set(Field::Margin, s.margin_db);
+        self.set(Field::Conduit, s.site.conduit_mm);
+        self.set(Field::OtherCable, s.site.other_cable_mm);
+        self.set(Field::Cameras, s.site.cameras as f64);
+        self.set(Field::Ptz, s.site.ptz as f64);
+        self.set(Field::Intercoms, s.site.intercoms as f64);
+        self.set(Field::Aps, s.site.access_points as f64);
+        self.set(Field::TMin, s.site.t_min);
         self.design = gf::evaluate(&self.specs);
     }
 
@@ -278,6 +294,33 @@ impl FiberState {
             if (0.0..=20.0).contains(&v) {
                 self.specs.margin_db = v;
             }
+        }
+        let any = |st: &Self, f| st.buf.get(&f).and_then(|s| number(s));
+        if let Some(v) = any(self, Field::Conduit).filter(|v| (0.0..=300.0).contains(v)) {
+            self.specs.site.conduit_mm = v;
+        }
+        if let Some(v) = any(self, Field::OtherCable).filter(|v| (0.0..=150.0).contains(v)) {
+            self.specs.site.other_cable_mm = v;
+        }
+        let count = |st: &Self, f| {
+            any(st, f)
+                .filter(|v| (0.0..=16.0).contains(v))
+                .map(|v| v.round() as u32)
+        };
+        if let Some(v) = count(self, Field::Cameras) {
+            self.specs.site.cameras = v;
+        }
+        if let Some(v) = count(self, Field::Ptz) {
+            self.specs.site.ptz = v;
+        }
+        if let Some(v) = count(self, Field::Intercoms) {
+            self.specs.site.intercoms = v;
+        }
+        if let Some(v) = count(self, Field::Aps) {
+            self.specs.site.access_points = v;
+        }
+        if let Some(v) = any(self, Field::TMin).filter(|v| (-60.0..=60.0).contains(v)) {
+            self.specs.site.t_min = v;
         }
         self.design = gf::evaluate(&self.specs);
     }
@@ -312,7 +355,17 @@ impl FiberState {
                 self.buf.insert(f, v);
                 if matches!(
                     f,
-                    Field::Dist | Field::Conn | Field::Splices | Field::Margin
+                    Field::Dist
+                        | Field::Conn
+                        | Field::Splices
+                        | Field::Margin
+                        | Field::Conduit
+                        | Field::OtherCable
+                        | Field::Cameras
+                        | Field::Ptz
+                        | Field::Intercoms
+                        | Field::Aps
+                        | Field::TMin
                 ) {
                     self.read_specs();
                 }
@@ -331,6 +384,14 @@ impl FiberState {
             Msg::Single(b) => {
                 self.specs.single_fiber = b;
                 self.specs.module = None;
+                self.read_specs();
+            }
+            Msg::Laying(l) => {
+                self.specs.site.laying = l;
+                if l != Laying::PowerConduit {
+                    self.specs.site.other_cable_mm = 0.0;
+                    self.set(Field::OtherCable, 0.0);
+                }
                 self.read_specs();
             }
             Msg::FixFiber(f) => {
@@ -426,7 +487,7 @@ impl FiberState {
 
     fn field<'a>(&self, label: &'static str, f: Field, unit: &'static str) -> Element<'a, Message> {
         let s = self.buf.get(&f).cloned().unwrap_or_default();
-        let ok = number(&s).is_some_and(|v| v >= 0.0);
+        let ok = number(&s).is_some_and(|v| v >= 0.0 || f == Field::TMin);
         field_row(label, &s, ok, unit, move |v| m(Msg::Num(f, v)))
     }
 
@@ -578,6 +639,40 @@ impl FiberState {
                     .push(Self::hint_text(
                         "Valori di progetto TIA-568.3-D: 0,75 dB per connessione e 0,3 dB per \
                          giunto (tipici 0,3 e 0,05).",
+                    ));
+            }
+            5 => {
+                body = body.push(widgets::section("Posa")).push(
+                    pick_list(Laying::ALL.to_vec(), Some(s.site.laying), |l| {
+                        m(Msg::Laying(l))
+                    })
+                    .width(Length::Fill)
+                    .padding([5, 8])
+                    .text_size(theme::TEXT_SM),
+                );
+                if matches!(s.site.laying, Laying::Conduit | Laying::PowerConduit) {
+                    body = body.push(self.field("Ø interno del tubo", Field::Conduit, "mm"));
+                }
+                if s.site.laying == Laying::PowerConduit {
+                    body = body.push(self.field("Ø del cavo di energia", Field::OtherCable, "mm"));
+                }
+                body = body.push(Self::hint_text(
+                    "Un corrugato da 63 mm ha circa 52 mm di diametro interno, uno da 90 mm \
+                     circa 76. Un FG16OR16 3G10 misura intorno ai 20 mm.",
+                ));
+            }
+            6 => {
+                body = body
+                    .push(widgets::section("Al capo remoto"))
+                    .push(self.field("Telecamere fisse", Field::Cameras, ""))
+                    .push(self.field("Telecamere PTZ", Field::Ptz, ""))
+                    .push(self.field("Videocitofoni IP", Field::Intercoms, ""))
+                    .push(self.field("Access point Wi-Fi", Field::Aps, ""))
+                    .push(self.field("Temperatura minima", Field::TMin, "°C"))
+                    .push(Self::hint_text(
+                        "Tutto a zero e temperatura sopra lo zero: ai due capi ci sono due \
+                         switch in armadio. Con dei servizi da alimentare il capo remoto \
+                         diventa un quadretto con switch PoE e alimentatore.",
                     ));
             }
             _ => {}
@@ -924,7 +1019,7 @@ impl FiberState {
         let s = &self.specs;
         let o = &d.chosen;
         let body: Element<'_, Message> = match self.step {
-            0 | 3 | 5 => {
+            0 | 3 | 7 => {
                 let mut stages = Vec::new();
                 let start = o.module.tx.0;
                 let mut lv = start;
@@ -970,16 +1065,26 @@ impl FiberState {
                     level: start,
                 }];
                 all.extend(stages);
+                let near_name = if self.step == 7 {
+                    d.plan.near.name
+                } else {
+                    "Switch A"
+                };
+                let far_name = if self.step == 7 {
+                    d.plan.far.name
+                } else {
+                    "Switch B"
+                };
                 let sketch = LinkSketch {
                     source: format!(
-                        "Switch A · {}",
+                        "{near_name} · {}",
                         if self.step == 0 {
                             "?"
                         } else {
                             o.module.form.label()
                         }
                     ),
-                    load: "Switch B".into(),
+                    load: far_name.into(),
                     cable: if self.step == 0 {
                         "?".into()
                     } else {
@@ -1024,7 +1129,7 @@ impl FiberState {
                 ))
                 .height(Length::FillPortion(3))
                 .padding([0, 14])];
-                if self.step == 5 {
+                if self.step == 7 {
                     col = col.push(container(self.bom(d)).padding(14));
                 }
                 col.into()
@@ -1066,6 +1171,8 @@ impl FiberState {
                 container(self.options_table(d)).padding([0, 14]),
             ))
             .into(),
+            5 => self.center_cable(d),
+            6 => self.center_site(d),
             _ => {
                 let t_bit = 1e12 / s.rate.lane_rate();
                 let sigma = if o.fiber.single_mode {
@@ -1106,6 +1213,185 @@ impl FiberState {
             body
         ]
         .height(Length::Fill)
+        .into()
+    }
+
+    fn center_cable(&self, d: &Design) -> Element<'_, Message> {
+        let site = &self.specs.site;
+        let c = &d.cable;
+        let in_conduit = matches!(site.laying, Laying::Conduit | Laying::PowerConduit);
+        let mut notes = vec![format!(
+            "{} · {} fibre {} · ≈ {} €/m",
+            c.cable.name,
+            c.fibers,
+            d.chosen.fiber.id,
+            num(c.eur_m, 2)
+        )];
+        if let Some(fill) = c.fill {
+            notes.push(format!(
+                "tubo pieno al {} % · minimo Ø {} mm",
+                num(fill * 100.0, 0),
+                num(c.conduit_min_mm, 0)
+            ));
+        }
+        let view = ConduitView {
+            conduit_mm: if in_conduit { site.conduit_mm } else { 0.0 },
+            other_mm: if site.laying == Laying::PowerConduit {
+                site.other_cable_mm
+            } else {
+                0.0
+            },
+            cable_mm: c.cable.diameter_mm,
+            fibers: c.fibers,
+            used: c.used,
+            dielectric: c.cable.dielectric,
+            header: format!("{} · sezione in scala", site.laying.label()),
+            notes,
+        };
+        let mut list = column![title("Cavi per questa posa".into())].spacing(4);
+        for k in gs::CABLES {
+            let ok = k.layings.contains(&site.laying)
+                && (site.laying != Laying::PowerConduit || k.dielectric);
+            let chosen = std::ptr::eq(k, c.cable);
+            list = list.push(
+                container(
+                    row![
+                        wizard::dot(if ok { Status::Ok } else { Status::Fail }),
+                        column![
+                            text(k.name).size(theme::TEXT_SM).font(if chosen {
+                                theme::SANS_SEMIBOLD
+                            } else {
+                                theme::SANS_MEDIUM
+                            }),
+                            text(format!("{} · es. {}", k.construction, k.example))
+                                .size(theme::TEXT_XS)
+                                .style(theme::text_muted),
+                        ]
+                        .width(Length::FillPortion(6)),
+                        text(format!("Ø {} mm", num(k.diameter_mm, 1)))
+                            .size(theme::TEXT_SM)
+                            .font(theme::MONO)
+                            .width(Length::FillPortion(1)),
+                        text(k.cpr)
+                            .size(theme::TEXT_XS)
+                            .style(theme::text_muted)
+                            .width(Length::FillPortion(1)),
+                        text(if chosen {
+                            "scelto"
+                        } else if ok {
+                            "va bene"
+                        } else if site.laying == Laying::PowerConduit && !k.dielectric {
+                            "metallico"
+                        } else {
+                            "non per questa posa"
+                        })
+                        .size(theme::TEXT_XS)
+                        .style(theme::text_muted)
+                        .width(Length::FillPortion(1)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([4, 6])
+                .style(theme::list_item_container(chosen)),
+            );
+        }
+        column![
+            container(crate::export::chart(
+                view,
+                "cavo-e-tubo",
+                Length::Fill,
+                Length::Fill
+            ))
+            .height(Length::FillPortion(3))
+            .padding([0, 14]),
+            container(thin(scrollable(card(list))))
+                .height(Length::FillPortion(2))
+                .padding(14),
+        ]
+        .into()
+    }
+
+    fn center_site(&self, d: &Design) -> Element<'_, Message> {
+        let s = &self.specs;
+        let p = &d.plan;
+        let o = &d.chosen;
+        let services: Vec<(String, String)> = s
+            .site
+            .services()
+            .iter()
+            .map(|(sv, n)| {
+                (
+                    if *n > 1 {
+                        format!("{n} × {}", sv.name)
+                    } else {
+                        sv.name.to_string()
+                    },
+                    format!(
+                        "{} W · ≈ {} W tipici · {} Mbit/s",
+                        num(sv.class_w * *n as f64, 1),
+                        num(sv.typ_w * *n as f64, 0),
+                        num(sv.mbps * *n as f64, 0)
+                    ),
+                )
+            })
+            .collect();
+        let device_lines = |dv: &gs::Device| {
+            vec![
+                dv.name.to_string(),
+                dv.kind.to_string(),
+                format!("{} SFP · {} RJ45", dv.sfp, dv.rj45),
+                if dv.poe_ports > 0 {
+                    format!(
+                        "{} PoE+ · {} W · {} … {} °C",
+                        dv.poe_ports,
+                        num(dv.poe_budget_w, 0),
+                        num(dv.t_min, 0),
+                        num(dv.t_max, 0)
+                    )
+                } else {
+                    format!("{} … {} °C", num(dv.t_min, 0), num(dv.t_max, 0))
+                },
+            ]
+        };
+        let mut near = device_lines(&p.near);
+        if p.psu.is_some() {
+            near.push("al router di casa".into());
+        }
+        let sketch = SiteSketch {
+            near,
+            link: format!(
+                "{} · {} · {}",
+                o.module.pn,
+                o.fiber.id,
+                electron_guide::distance(s.distance)
+            ),
+            far: device_lines(&p.far),
+            psu: p.psu.map(|x| x.name.to_string()),
+            mains: format!(
+                "230 V · ≈ {} W, max {} W",
+                num(p.mains_typ_w, 0),
+                num(p.mains_max_w, 0)
+            ),
+            services,
+            header: if p.psu.is_some() {
+                format!(
+                    "PoE: {} W riservati su {} W dello switch",
+                    num(p.poe_class_w, 1),
+                    num(p.far.poe_budget_w, 0)
+                )
+            } else {
+                "Due switch in armadio: nessun servizio da alimentare al capo remoto".into()
+            },
+        };
+        container(crate::export::chart(
+            sketch,
+            "apparati-e-alimentazione",
+            Length::Fill,
+            Length::Fill,
+        ))
+        .height(Length::Fill)
+        .padding([0, 14])
         .into()
     }
 
@@ -1196,11 +1482,14 @@ impl FiberState {
             },
         ));
         k = k.push(kv(
-            &format!("Cavo {} da 4 fibre, guaina {}", o.fiber.id, o.fiber.jacket),
+            &format!(
+                "Cavo {} {} fibre, {}",
+                o.fiber.id, d.cable.fibers, d.cable.cable.name
+            ),
             format!(
                 "{} · ≈ {} €",
                 electron_guide::distance(s.distance),
-                num(o.fiber.eur_m * s.distance, 0)
+                num(d.cable.eur_m * s.distance, 0)
             ),
         ));
         k = k.push(kv(
@@ -1231,6 +1520,33 @@ impl FiberState {
             k = k.push(kv(
                 &format!("Attenuatore LC {} dB", num(a, 0)),
                 "2 pezzi".into(),
+            ));
+        }
+        let p = &d.plan;
+        if p.near.eur > 0.0 {
+            k = k.push(kv(
+                &format!("{} ({}), lato casa", p.near.name, p.near.kind),
+                format!("≈ {} €", num(p.near.eur, 0)),
+            ));
+        }
+        if let Some(psu) = p.psu {
+            k = k.push(kv(
+                &format!("{} ({}), capo remoto", p.far.name, p.far.kind),
+                format!("≈ {} €", num(p.far.eur, 0)),
+            ));
+            k = k.push(kv(
+                &format!("Alimentatore {} su barra DIN", psu.name),
+                format!("≈ {} €", num(psu.eur, 0)),
+            ));
+            k = k.push(kv(
+                "Quadretto IP66 con barra DIN, MT differenziale, SPD",
+                "1".into(),
+            ));
+        }
+        if s.splices > 0 {
+            k = k.push(kv(
+                "Cassetta di giunzione con pigtail LC",
+                "2 (una per lato)".into(),
             ));
         }
         k = k.push(kv("Kit di pulizia connettori", "1".into())).push(
@@ -1482,7 +1798,20 @@ impl FiberState {
                     "Margine",
                     format!("{} dB", electron_guide::signed(o.margin, 1))
                 ),
-                kv("Costo indicativo", format!("≈ {} €", num(o.cost, 0))),
+                kv(
+                    "Moduli e cavo da 4 fibre",
+                    format!("≈ {} €", num(o.cost, 0))
+                ),
+                kv(
+                    "Totale con cavo scelto e apparati",
+                    format!(
+                        "≈ {} €",
+                        num(
+                            2.0 * o.module.eur + d.cable.eur_m * s.distance + d.plan.eur(),
+                            0
+                        )
+                    )
+                ),
             ]
             .spacing(6),
         );
@@ -1604,6 +1933,67 @@ impl FiberState {
                         ),
                         "È questo che fissa la portata delle multimodali: a 25G gli OM4 \
                          arrivano a 100 m, a 10G a 400."
+                            .into(),
+                    ]
+                }
+            }
+            5 => {
+                let c = &d.cable;
+                let mut v = vec![format!(
+                    "{}: {}. Ø {} mm, tiro massimo {} N.",
+                    c.cable.name,
+                    c.cable.construction,
+                    num(c.cable.diameter_mm, 1),
+                    num(c.cable.max_pull_n, 0)
+                )];
+                v.push(format!(
+                    "{} fibre: ne usi {}, le altre sono la scorta per un guasto o per un \
+                     secondo collegamento indipendente. Il costo in più è di pochi centesimi \
+                     al metro, uno scavo nuovo no.",
+                    c.fibers, c.used
+                ));
+                if s.site.laying == Laying::PowerConduit {
+                    v.push(
+                        "Nel tubo della linea elettrica va solo un cavo interamente dielettrico: \
+                         niente armatura né tiranti metallici da mettere a terra. Se lo scavo è \
+                         ancora aperto, un corrugato a parte da 40–50 mm costa poco e ti \
+                         lascia cambiare la fibra senza toccare la linea."
+                            .into(),
+                    );
+                }
+                v
+            }
+            6 => {
+                let p = &d.plan;
+                if p.psu.is_some() {
+                    vec![
+                        format!(
+                            "Lato casa basta un {} ({}): converte la fibra in RJ45 per il \
+                             router. Al capo remoto serve un {} da {} a {} °C, perché un \
+                             apparato da ufficio si ferma sotto zero.",
+                            p.near.name,
+                            p.near.kind,
+                            p.far.kind,
+                            num(p.far.t_min, 0),
+                            num(p.far.t_max, 0)
+                        ),
+                        format!(
+                            "Il PoE porta dati e alimentazione nello stesso cavo di rete: \
+                             {} W riservati per classe, {} W consumati davvero.",
+                            num(p.poe_class_w, 1),
+                            num(p.poe_typ_w, 0)
+                        ),
+                        format!(
+                            "Dalla linea a 230 V il quadretto prende circa {} W (al massimo \
+                             {} W): si sommano agli altri carichi della linea.",
+                            num(p.mains_typ_w, 0),
+                            num(p.mains_max_w, 0)
+                        ),
+                    ]
+                } else {
+                    vec![
+                        "Ai due capi due switch con porte SFP, in armadi al chiuso: nessun \
+                         servizio da alimentare."
                             .into(),
                     ]
                 }
