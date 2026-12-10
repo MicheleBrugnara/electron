@@ -5,7 +5,9 @@ use iced::widget::{button, checkbox, column, container, pick_list, row, space, t
 use iced::{Alignment, Element, Length};
 
 use electron_core::units::format_si;
-use electron_power::cable::{self, Insulation, Line, Method, DROP_LIMIT_PCT, SECTIONS};
+use electron_power::cable::{
+    self, CableType, Insulation, Line, Method, CABLE_TYPES, DROP_LIMIT_PCT, SECTIONS,
+};
 use electron_power::protection::Curve;
 
 use super::protections::{band, time_text};
@@ -18,14 +20,20 @@ use crate::rf::{positive, thin};
 use crate::{icons, plot, theme, widgets, Message};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Ins(pub Insulation);
+pub struct Cavo(pub &'static CableType);
 
-impl std::fmt::Display for Ins {
+impl std::fmt::Display for Cavo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self.0 {
-            Insulation::Pvc => "PVC, 70 °C (FS17, N07V-K)",
-            Insulation::Epr => "Gomma EPR, 90 °C (FG16, FG17)",
-        })
+        write!(
+            f,
+            "{}  ·  {}  ·  {}",
+            self.0.code,
+            self.0.voltage,
+            match self.0.insulation {
+                Insulation::Pvc => "PVC 70 °C",
+                Insulation::Epr => "EPR 90 °C",
+            }
+        )
     }
 }
 
@@ -163,7 +171,7 @@ pub enum Msg {
     P(String),
     Pf(String),
     Length(String),
-    Insulation(Ins),
+    Cable(Cavo),
     Method(Posa),
     TAmb(String),
     Circuits(String),
@@ -178,7 +186,7 @@ pub struct LineState {
     p: String,
     pf: String,
     length: String,
-    insulation: Insulation,
+    cable: &'static CableType,
     method: Method,
     t_amb: String,
     circuits: String,
@@ -195,7 +203,7 @@ impl Default for LineState {
             p: String::new(),
             pf: String::new(),
             length: String::new(),
-            insulation: Insulation::Pvc,
+            cable: &CABLE_TYPES[0],
             method: Method::Conduit,
             t_amb: "30".into(),
             circuits: "1".into(),
@@ -225,7 +233,7 @@ impl LineState {
         self.pf = format!("{}", e.pf);
         self.length = format!("{}", e.length);
         self.device = e.device;
-        self.insulation = e.insulation;
+        self.cable = CableType::typical(e.insulation, e.method);
         self.method = e.method;
         self.t_amb = format!("{}", e.method.reference_temperature());
         self.start = if e.start > 0.0 {
@@ -255,7 +263,7 @@ impl LineState {
             pf: within(&self.pf, 0.1, 1.0)?,
             length: positive(&self.length)?,
             section: self.section,
-            insulation: self.insulation,
+            insulation: self.cable.insulation,
             method: self.method,
             t_amb: within(&self.t_amb, -20.0, 60.0)?,
             circuits: within(&self.circuits, 1.0, 20.0)?.round() as u32,
@@ -269,7 +277,7 @@ impl LineState {
             Msg::P(s) => self.p = s,
             Msg::Pf(s) => self.pf = s,
             Msg::Length(s) => self.length = s,
-            Msg::Insulation(i) => self.insulation = i.0,
+            Msg::Cable(c) => self.cable = c.0,
             Msg::Method(p) => {
                 // Il terreno è più fresco dell'aria: si passa al riferimento della posa
                 // se la temperatura era ancora quella di tabella.
@@ -366,13 +374,18 @@ impl LineState {
         ));
         col = col.push(
             pick_list(
-                [Ins(Insulation::Pvc), Ins(Insulation::Epr)],
-                Some(Ins(self.insulation)),
-                |i| m(Msg::Insulation(i)),
+                CABLE_TYPES.iter().map(Cavo).collect::<Vec<_>>(),
+                Some(Cavo(self.cable)),
+                |c| m(Msg::Cable(c)),
             )
             .width(Length::Fill)
             .padding([5, 8])
             .text_size(theme::TEXT_SM),
+        );
+        col = col.push(
+            text(self.cable.note)
+                .size(theme::TEXT_XS)
+                .style(theme::text_muted),
         );
         col = col.push(
             pick_list(Method::ALL.map(Posa), Some(Posa(self.method)), |p| {
@@ -382,6 +395,16 @@ impl LineState {
             .padding([5, 8])
             .text_size(theme::TEXT_SM),
         );
+        if !self.cable.allows(self.method) {
+            col = col.push(
+                text(format!(
+                    "Il {} non si può posare così: scegli un cavo con guaina.",
+                    self.cable.code
+                ))
+                .size(theme::TEXT_XS)
+                .style(theme::text_danger),
+            );
+        }
         col = col.push(field_row(
             if self.method == Method::Buried {
                 "Temperatura del terreno"
@@ -605,13 +628,48 @@ impl LineState {
         let d = self.device.device();
         let c = l.check(&d);
         let in_ = d.rating();
-        let all = c.coordination && c.overload && c.drop_ok && c.thermal_ok;
-        let mut k = column![title(format!(
-            "{} mm² con {}",
-            num(l.section, 1),
-            self.device.short()
-        ))]
-        .spacing(8);
+        let posa_ok = self.cable.allows(l.method);
+        let all = posa_ok && c.coordination && c.overload && c.drop_ok && c.thermal_ok;
+        // Fase, neutro e protezione in monofase; tre fasi in più col neutro in trifase.
+        let poles = if l.three_phase { 5 } else { 3 };
+        let sez = num(
+            l.section,
+            if l.section < 2.0 || l.section == 2.5 {
+                1
+            } else {
+                0
+            },
+        );
+        let sigla = if self.cable.multicore {
+            format!("{} {}G{}", self.cable.code, poles, sez)
+        } else {
+            format!(
+                "{} {} × 1×{} mm²",
+                self.cable.code,
+                poles,
+                num(l.section, 1)
+            )
+        };
+        let mut k = column![title(format!("{} con {}", sigla, self.device.short()))].spacing(8);
+        k = k.push(check_row(
+            posa_ok,
+            format!(
+                "{} {}",
+                self.cable.code,
+                if posa_ok {
+                    "adatto alla posa"
+                } else {
+                    "non adatto alla posa"
+                }
+            ),
+            if posa_ok {
+                self.cable.note.to_string()
+            } else {
+                "I cavi senza guaina vanno solo in tubo, in ambienti ordinari; interrati o \
+                 all'esterno serve un cavo 0,6/1 kV con guaina, come FG16OR16."
+                    .to_string()
+            },
+        ));
         k = k.push(check_row(
             c.coordination,
             "Ib ≤ In ≤ Iz".into(),
