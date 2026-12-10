@@ -87,6 +87,10 @@ pub struct Part {
     /// Radio con antenna integrata: il codice dell'altra metà (la radio indica la sua
     /// antenna, l'antenna la sua radio). Vanno sempre insieme, senza cavo in mezzo.
     pub pair: &'static str,
+    /// Apparato finito da esterno (radio da palo PoE): trasmette e riceve a turno dallo
+    /// stesso connettore e ha già il suo front-end, quindi tra radio e antenna vanno solo
+    /// cavo ed eventualmente un filtro passivo, non un LNA o un PA a una via.
+    pub unit: bool,
 }
 
 impl std::fmt::Display for Part {
@@ -192,6 +196,7 @@ const BASE: Part = Part {
     i_rx_ma: 0.0,
     source: "",
     pair: "",
+    unit: false,
 };
 
 const DS: &str = "valori tipici dal datasheet del costruttore";
@@ -416,6 +421,7 @@ pub const PARTS: &[Part] = &[
         i_tx_ma: 354.0,
         i_rx_ma: 250.0,
         source: "datasheet ±2 dB: −96 dBm BPSK 1/2, −86 dBm 16-QAM 3/4, −65 dBm 256-QAM 5/6 a 27/22 dBm; la tabella non dice la larghezza di canale: presa a 20 MHz, +3 dB a 40 e +6 dB a 80 MHz. Alimentazione PoE 24 V, 8,5 W",
+        unit: true,
         ..BASE
     },
     Part {
