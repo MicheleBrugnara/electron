@@ -34,6 +34,23 @@ pub enum MapMsg {
     Placing(bool),
     Tile((u8, u32, u32), Result<Vec<u8>, String>),
     Profile(Result<Profile, String>),
+    /// Chiede le piastrelle che mancano (al primo passaggio del mouse).
+    Refresh,
+    /// Zoom di un livello attorno al centro (pulsanti + e −).
+    Step(i8),
+    /// Il testo della ricerca, l'invio, i risultati e la scelta di un risultato.
+    Query(String),
+    Search,
+    Found(Result<Vec<Place>, String>),
+    Goto(usize),
+}
+
+/// Un luogo trovato dalla ricerca.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    pub name: String,
+    pub lat: f64,
+    pub lon: f64,
 }
 
 enum Slot {
@@ -51,6 +68,9 @@ pub struct MapState {
     tiles: HashMap<(u8, u32, u32), Slot>,
     pub status: Option<String>,
     pub loading: bool,
+    pub query: String,
+    pub places: Vec<Place>,
+    last_search: Option<std::time::Instant>,
 }
 
 impl Default for MapState {
@@ -64,6 +84,9 @@ impl Default for MapState {
             tiles: HashMap::new(),
             status: None,
             loading: false,
+            query: String::new(),
+            places: Vec::new(),
+            last_search: None,
         }
     }
 }
@@ -107,6 +130,53 @@ async fn profile(a: (f64, f64), b: (f64, f64)) -> Result<Profile, String> {
     let json = String::from_utf8(body).map_err(|_| "Risposta non di testo.".to_string())?;
     let ele = terrain::parse_elevation(&json)?;
     terrain::from_points("Mappa (quote Copernicus 90 m)", &pts, &ele)
+}
+
+/// Codifica un testo per un indirizzo web.
+fn encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.trim().bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// La ricerca dei luoghi di OpenStreetMap (Nominatim): al massimo una richiesta al
+/// secondo, solo all'invio.
+pub fn search_url(q: &str) -> String {
+    format!(
+        "https://nominatim.openstreetmap.org/search?q={}&format=json&limit=6&accept-language=it",
+        encode(q)
+    )
+}
+
+/// I luoghi dalla risposta di Nominatim.
+pub fn parse_places(json: &str) -> Result<Vec<Place>, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(json).map_err(|_| "Risposta non valida dalla ricerca.".to_string())?;
+    let arr = v.as_array().ok_or("Risposta non valida dalla ricerca.")?;
+    Ok(arr
+        .iter()
+        .filter_map(|o| {
+            let num = |k: &str| o.get(k)?.as_str()?.parse::<f64>().ok();
+            Some(Place {
+                name: o.get("display_name")?.as_str()?.to_string(),
+                lat: num("lat")?,
+                lon: num("lon")?,
+            })
+        })
+        .collect())
+}
+
+async fn search(q: String) -> Result<Vec<Place>, String> {
+    let body = get(search_url(&q)).await?;
+    parse_places(&String::from_utf8(body).map_err(|_| "Risposta non di testo.".to_string())?)
 }
 
 fn wrap(msg: MapMsg) -> Message {
@@ -163,6 +233,54 @@ impl MapState {
                     let (nx, ny) = to_world(lat, lon, z);
                     self.zoom = z;
                     self.center = from_world(nx - ox, ny - oy, z);
+                }
+                (self.request_tiles(), None)
+            }
+            MapMsg::Refresh => (self.request_tiles(), None),
+            MapMsg::Step(dz) => {
+                let (lat, lon) = self.center;
+                self.update(MapMsg::Zoom(dz, lat, lon))
+            }
+            MapMsg::Query(q) => {
+                self.query = q;
+                (Task::none(), None)
+            }
+            MapMsg::Search => {
+                let q = self.query.trim().to_string();
+                if q.is_empty() {
+                    return (Task::none(), None);
+                }
+                let now = std::time::Instant::now();
+                if self
+                    .last_search
+                    .is_some_and(|t| now.duration_since(t).as_millis() < 1100)
+                {
+                    self.status = Some("Una ricerca al secondo: riprova tra un attimo.".into());
+                    return (Task::none(), None);
+                }
+                self.last_search = Some(now);
+                self.status = Some(format!("Cerco «{q}»…"));
+                (Task::perform(search(q), |r| wrap(MapMsg::Found(r))), None)
+            }
+            MapMsg::Found(r) => {
+                match r {
+                    Ok(v) if v.is_empty() => {
+                        self.places.clear();
+                        self.status = Some("Nessun luogo trovato.".into());
+                    }
+                    Ok(v) => {
+                        self.places = v;
+                        self.status = None;
+                        return self.update(MapMsg::Goto(0));
+                    }
+                    Err(e) => self.status = Some(format!("Ricerca non riuscita ({e}).")),
+                }
+                (Task::none(), None)
+            }
+            MapMsg::Goto(i) => {
+                if let Some(p) = self.places.get(i) {
+                    self.center = (p.lat, p.lon);
+                    self.zoom = self.zoom.max(14);
                 }
                 (self.request_tiles(), None)
             }
@@ -230,6 +348,11 @@ pub struct Drag {
     pressed: Option<Point>,
     last: Point,
     moved: bool,
+    /// Lo scorrimento accumulato: si cambia livello solo quando basta, e non più di
+    /// uno ogni tanto (i trackpad mandano decine di piccoli eventi per un gesto).
+    scroll: f32,
+    last_zoom: Option<std::time::Instant>,
+    asked_tiles: bool,
 }
 
 impl MapView<'_> {
@@ -295,6 +418,12 @@ impl canvas::Program<Message> for MapView<'_> {
                 Some(Action::capture())
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if !state.asked_tiles && pos.is_some() {
+                    state.asked_tiles = true;
+                    if state.pressed.is_none() {
+                        return Some(Action::publish(wrap(MapMsg::Refresh)));
+                    }
+                }
                 state.pressed?;
                 let p = cursor.position_from(bounds.position())?;
                 let d = p - state.last;
@@ -322,15 +451,32 @@ impl canvas::Program<Message> for MapView<'_> {
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 let p = pos?;
+                // Una tacca della rotella vale 1; sul trackpad servono circa 120 pixel
+                // di scorrimento per un livello.
                 let dy = match delta {
                     mouse::ScrollDelta::Lines { y, .. } => *y,
-                    mouse::ScrollDelta::Pixels { y, .. } => *y / 40.0,
+                    mouse::ScrollDelta::Pixels { y, .. } => *y / 120.0,
                 };
-                if dy.abs() < 0.01 {
-                    return None;
+                let now = std::time::Instant::now();
+                let cooling = state
+                    .last_zoom
+                    .is_some_and(|t| now.duration_since(t).as_millis() < 350);
+                if cooling {
+                    // Il resto del gesto non si accumula: un gesto, un livello.
+                    state.scroll = 0.0;
+                    return Some(Action::capture());
                 }
+                if state.scroll.signum() != dy.signum() {
+                    state.scroll = 0.0;
+                }
+                state.scroll += dy;
+                if state.scroll.abs() < 1.0 {
+                    return Some(Action::capture());
+                }
+                let dz = if state.scroll > 0.0 { 1 } else { -1 };
+                state.scroll = 0.0;
+                state.last_zoom = Some(now);
                 let (lat, lon) = self.latlon(bounds.size(), p);
-                let dz = if dy > 0.0 { 1 } else { -1 };
                 Some(Action::publish(wrap(MapMsg::Zoom(dz, lat, lon))).and_capture())
             }
             _ => None,
@@ -505,6 +651,20 @@ mod tests {
         // A zoom 0 il mondo è una piastrella: Greenwich all'equatore è al centro.
         let (x, y) = to_world(0.0, 0.0, 0);
         assert!((x - 128.0).abs() < 1e-9 && (y - 128.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ricerca_dei_luoghi() {
+        assert_eq!(
+            search_url("Pergine Valsugana"),
+            "https://nominatim.openstreetmap.org/search?q=Pergine+Valsugana&format=json&limit=6&accept-language=it"
+        );
+        assert!(search_url("Sant'Orsola").contains("Sant%27Orsola"));
+        let j = r#"[{"place_id":1,"lat":"46.0614","lon":"11.2380","display_name":"Pergine Valsugana, Trentino"}]"#;
+        let v = parse_places(j).unwrap();
+        assert_eq!(v.len(), 1);
+        assert!((v[0].lat - 46.0614).abs() < 1e-9);
+        assert!(parse_places("{}").is_err());
     }
 
     #[test]
