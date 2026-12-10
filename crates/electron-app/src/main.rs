@@ -727,9 +727,7 @@ impl App {
                         .update(guide::chan_view(guide::wireless::ChanView::Loss));
                 }
                 Ok("mappa") => {
-                    let _ = app
-                        .guide
-                        .update(guide::chan_view(guide::wireless::ChanView::Map));
+                    let _ = app.guide.update(guide::where_map(true));
                 }
                 _ => {}
             }

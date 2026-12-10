@@ -8,7 +8,8 @@
 //!
 //! I passi della procedura sono in [`STEPS`]:
 //!
-//! 0. Requisiti: standard, modo, frequenza, distanza, bit rate;
+//! 0. Cosa e dove: standard, modo, frequenza, bit rate, i due punti (sulla mappa) e la
+//!    distanza;
 //! 1. Canale: modello di propagazione, zona di Fresnel, margine di evanescenza;
 //! 2. Modulazione: BER contro Eb/N0, capacità di Shannon, tempo in aria;
 //! 3. Componenti: radio, front-end, LNA, filtri, antenne e compatibilità;
@@ -30,8 +31,8 @@ use terrain::{PathCheck, Profile};
 
 pub const STEPS: [StepInfo; 6] = [
     StepInfo {
-        title: "Requisiti",
-        subtitle: "Che cosa deve fare il collegamento",
+        title: "Cosa e dove",
+        subtitle: "Che cosa deve fare e tra quali punti",
         sheet: "collegamento-radio",
     },
     StepInfo {

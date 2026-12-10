@@ -76,6 +76,11 @@ pub fn chan_view(v: wireless::ChanView) -> Msg {
     Msg::Wireless(wireless::Msg::ChanView(v))
 }
 
+/// Per le schermate: la mappa (o lo schizzo) al primo passo.
+pub fn where_map(on: bool) -> Msg {
+    Msg::Wireless(wireless::Msg::WhereMap(on))
+}
+
 /// Per le schermate: un profilo GPX o KML letto dal disco.
 pub fn profile_file(path: &str) -> Msg {
     let r = std::fs::read_to_string(path)
@@ -127,7 +132,7 @@ impl GuideState {
     pub fn hint(&self) -> &'static str {
         match self.procedure() {
             Procedure::Wireless => match self.wireless.step() {
-                0 => "Parti da un esempio o scegli standard, distanza e bit rate · i passi si colorano con l'esito delle verifiche",
+                0 => "Parti da un esempio, scegli standard e bit rate, poi posa A e B sulla mappa · i passi si colorano con l'esito delle verifiche",
                 1 => "Cambia ambiente e altezze: guarda come si sposta la curva scelta rispetto alla linea dell'attenuazione ammessa",
                 2 => "Il punto verde è il collegamento nel caso peggiore: deve stare a destra di quello richiesto",
                 3 => "Fissa una parte dal menu e la procedura riadatta il resto · \"Tutto automatico\" torna alla scelta più semplice",
