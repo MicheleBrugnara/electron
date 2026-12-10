@@ -729,6 +729,9 @@ impl App {
                 Ok("mappa") => {
                     let _ = app.guide.update(guide::where_map(true));
                 }
+                Ok("profilo") => {
+                    let _ = app.guide.update(guide::where_map(false));
+                }
                 _ => {}
             }
         }

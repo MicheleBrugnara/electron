@@ -732,7 +732,14 @@ impl WirelessState {
         };
         col = col.push(crate::rf::segmented(vec![
             wtab("Mappa", true),
-            wtab("Schizzo", false),
+            wtab(
+                if self.terrain() && self.specs.env.outdoor() {
+                    "Profilo"
+                } else {
+                    "Schizzo"
+                },
+                false,
+            ),
         ]));
         if self.where_map {
             let mp = &self.map;
@@ -1297,6 +1304,29 @@ impl WirelessState {
             .spacing(12)
             .into();
         }
+        if self.terrain() && s.env.outdoor() {
+            // Con le quote (dalla mappa o da un file) A e B stanno sul profilo vero.
+            return column![
+                container(crate::export::chart(
+                    self.profile_plot(d),
+                    "profilo-percorso",
+                    Length::Fill,
+                    Length::Fill,
+                ))
+                .padding([0, 12])
+                .height(Length::Fill),
+                row![std_card, mode_card]
+                    .spacing(12)
+                    .padding(iced::Padding {
+                        top: 0.0,
+                        right: 12.0,
+                        bottom: 12.0,
+                        left: 12.0
+                    }),
+            ]
+            .spacing(12)
+            .into();
+        }
         column![
             container(crate::export::chart(
                 sketch,
@@ -1345,6 +1375,7 @@ impl WirelessState {
         p.y_fmt = |v| format!("{} m", num(v, 0));
         p.x_label = "distanza da A".into();
         p.y_label = "quota sul livello del mare".into();
+        p.legend = true;
         p.header = format!(
             "Profilo {} · terreno con la curvatura (k = 4/3) e prima zona di Fresnel a {}",
             if s.profile.is_some() {
@@ -1385,6 +1416,16 @@ impl WirelessState {
             points: ground,
             strong: true,
         });
+        // I due pali: dal terreno all'antenna.
+        let mast = Color::from_rgb(0.85, 0.87, 0.9);
+        for (x, z) in [(0.0, pc.z_a), (len, pc.z_b)] {
+            p.curves.push(Curve {
+                label: String::new(),
+                color: mast,
+                points: vec![(x / 1000.0, prof.ground(x)), (x / 1000.0, z)],
+                strong: true,
+            });
+        }
         p.dots.push(Dot {
             label: format!("A {} m, inclina {}°", num(pc.z_a, 0), signed(pc.tilt_a, 1)),
             x: 0.0,

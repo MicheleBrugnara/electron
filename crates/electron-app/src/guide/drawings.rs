@@ -413,14 +413,27 @@ impl Plot {
             f.fill(&Path::circle(p, 5.0), d.color);
             f.stroke(&Path::circle(p, 5.0), stroke(theme::SCREEN_BG, 1.5));
             if !d.label.is_empty() {
+                // Vicino al bordo destro l'etichetta va a sinistra del punto.
+                let right = p.x > plot.x + plot.width * 0.7;
+                // Un fondo scuro tiene leggibile l'etichetta sopra le curve.
+                let w = d.label.chars().count() as f32 * 6.3 + 6.0;
+                let x0 = if right { p.x - 11.0 - w } else { p.x + 5.0 };
+                f.fill(
+                    &Path::rounded_rectangle(
+                        Point::new(x0, p.y - 17.0),
+                        Size::new(w + 6.0, 16.0),
+                        3.0.into(),
+                    ),
+                    Color::from_rgba(0.04, 0.05, 0.08, 0.8),
+                );
                 txt(
                     f,
                     &d.label,
-                    Point::new(p.x + 8.0, p.y - 9.0),
+                    Point::new(if right { p.x - 8.0 } else { p.x + 8.0 }, p.y - 9.0),
                     d.color,
                     11.0,
                     theme::SANS_MEDIUM,
-                    A::Left,
+                    if right { A::Right } else { A::Left },
                 );
             }
         }
