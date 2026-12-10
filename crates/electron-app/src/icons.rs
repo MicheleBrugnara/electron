@@ -62,6 +62,8 @@ pub enum Glyph {
     Solar,
     /// La sezione di un coassiale: conduttore, dielettrico e schermo (linee di trasmissione).
     Cable,
+    /// Una fibra con la luce che rimbalza nel nucleo (fibra ottica).
+    Fiber,
 }
 
 /// Il colore di un'icona.
@@ -624,6 +626,23 @@ pub fn draw(frame: &mut Frame, g: Glyph, k: f32, color: Color, width: f32) {
             s(Path::circle(p(12.0, 12.0), 9.0 * k), frame);
             s(Path::circle(p(12.0, 12.0), 5.5 * k), frame);
             frame.fill(&Path::circle(p(12.0, 12.0), 2.0 * k), color);
+        }
+        Glyph::Fiber => {
+            s(poly(&[(2.0, 7.0), (22.0, 7.0)], false), frame);
+            s(poly(&[(2.0, 17.0), (22.0, 17.0)], false), frame);
+            s(
+                poly(
+                    &[
+                        (2.0, 12.0),
+                        (6.0, 8.5),
+                        (11.0, 15.5),
+                        (16.0, 8.5),
+                        (21.0, 15.5),
+                    ],
+                    false,
+                ),
+                frame,
+            );
         }
         Glyph::Info => {
             s(Path::circle(p(12.0, 12.0), 9.0 * k), frame);

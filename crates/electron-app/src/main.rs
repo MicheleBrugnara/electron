@@ -5,6 +5,7 @@ mod dsp;
 mod editor;
 mod examples;
 mod export;
+mod fiber;
 mod flow;
 mod guide;
 mod help;
@@ -108,13 +109,18 @@ pub enum Workspace {
     Guide,
     /// Le linee di trasmissione: cavi, riflessioni e procedura guidata.
     Lines,
+    /// La fibra ottica: fibre, dispersione e procedura guidata.
+    Fiber,
 }
 
 impl Workspace {
     /// Le aree raccolte sotto "Trasmissione": RF e antenne, progetto del collegamento
     /// radio.
     pub fn transmission(self) -> bool {
-        matches!(self, Workspace::Rf | Workspace::Guide | Workspace::Lines)
+        matches!(
+            self,
+            Workspace::Rf | Workspace::Guide | Workspace::Lines | Workspace::Fiber
+        )
     }
 }
 
@@ -384,6 +390,7 @@ pub enum Message {
     Plant(plant::Msg),
     Industry(industry::Msg),
     Lines(lines::Msg),
+    Fiber(fiber::Msg),
     Guide(guide::Msg),
     Install(install::Msg),
     Plc(plc::Msg),
@@ -463,6 +470,7 @@ pub struct App {
     industry: industry::IndustryState,
     guide: guide::GuideState,
     lines: lines::LinesState,
+    fiber: fiber::FiberState,
     install: install::InstallState,
     plc: plc::PlcState,
     dsp: dsp::DspState,
@@ -582,6 +590,7 @@ impl App {
             industry: industry::IndustryState::default(),
             guide: guide::GuideState::default(),
             lines: lines::LinesState::default(),
+            fiber: fiber::FiberState::default(),
             install: install::InstallState::default(),
             plc: plc::PlcState::default(),
             dsp: dsp::DspState::default(),
@@ -734,6 +743,35 @@ impl App {
             }
             if let Some(p) = n("ELECTRON_PASSO") {
                 app.lines.update(lines::step(p));
+            }
+        }
+        // ELECTRON_AREA=fibra apre la fibra ottica; ELECTRON_FIBRA=fibre|dispersione|progetta,
+        // ELECTRON_FIBRA_TIPO=OS2|OM3..., ELECTRON_FIBRA_ESEMPIO=n, ELECTRON_PASSO=n,
+        // ELECTRON_FIBRA_CAMPI=lambda:850,km:2 (campi degli strumenti).
+        if area == "fibra" {
+            app.workspace = Workspace::Fiber;
+            app.overlay = None;
+            let n = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok());
+            if let Ok(t) = std::env::var("ELECTRON_FIBRA") {
+                app.fiber.update(fiber::tool(&t));
+            }
+            if let Ok(id) = std::env::var("ELECTRON_FIBRA_TIPO") {
+                app.fiber.update(fiber::fiber(&id));
+            }
+            if let Ok(c) = std::env::var("ELECTRON_FIBRA_CAMPI") {
+                for kv in c.split(',') {
+                    if let Some((k, v)) = kv.split_once(':') {
+                        if let Some(msg) = fiber::set(k, v) {
+                            app.fiber.update(msg);
+                        }
+                    }
+                }
+            }
+            if let Some(e) = n("ELECTRON_FIBRA_ESEMPIO") {
+                app.fiber.update(fiber::scenario(e));
+            }
+            if let Some(p) = n("ELECTRON_PASSO") {
+                app.fiber.update(fiber::step(p));
             }
         }
         if area == "progetta" {
@@ -1369,6 +1407,7 @@ impl App {
             Workspace::Dsp => Some(self.dsp.sheet()),
             Workspace::Guide => Some(self.guide.sheet()),
             Workspace::Lines => Some(self.lines.sheet()),
+            Workspace::Fiber => Some(self.fiber.sheet()),
             w => area_sheets(w).first().copied(),
         }
     }
@@ -1673,6 +1712,7 @@ impl App {
                 return task;
             }
             Message::Lines(m) => self.lines.update(m),
+            Message::Fiber(m) => self.fiber.update(m),
             Message::Install(m) => return self.install.update(m),
             Message::Plc(m) => return self.plc.update(m),
             Message::Dsp(m) => {
@@ -2353,6 +2393,12 @@ impl App {
                 self.lines.view_center(),
                 self.lines.view_results(),
             )
+        } else if self.workspace == Workspace::Fiber {
+            (
+                self.fiber.view_left(),
+                self.fiber.view_center(),
+                self.fiber.view_results(),
+            )
         } else if self.workspace == Workspace::Industry {
             (
                 self.industry.view_left(),
@@ -2471,6 +2517,12 @@ impl App {
                     "coassiale · doppino · microstriscia",
                     icons::Glyph::Cable,
                     Workspace::Lines
+                ),
+                tab(
+                    "Fibra ottica",
+                    "monomodale · multimodale · SFP",
+                    icons::Glyph::Fiber,
+                    Workspace::Fiber
                 ),
             ]
             .spacing(4)
@@ -2736,6 +2788,7 @@ impl App {
                     (Workspace::Industry, _) => self.industry.tool().title(),
                     (Workspace::Guide, _) => self.guide.title(),
                     (Workspace::Lines, _) => self.lines.title(),
+                    (Workspace::Fiber, _) => self.fiber.title(),
                     (Workspace::Dsp, _) => self.dsp.title(),
                     (Workspace::Plant, _) => match self.plant.tool() {
                         plant::PlantTool::Protections => "Impianti · protezioni e selettività",
@@ -3113,6 +3166,7 @@ impl App {
                 _ if self.workspace == Workspace::Industry => Some(self.industry.tool().hint()),
                 _ if self.workspace == Workspace::Guide => Some(self.guide.hint()),
                 _ if self.workspace == Workspace::Lines => Some(self.lines.hint()),
+                _ if self.workspace == Workspace::Fiber => Some(self.fiber.hint()),
                 _ if plc => Some(
                     "Tieni premuti i pulsanti a sinistra · clic su un contatto o una bobina per \
                      modificarlo · rotella per ingrandire, tasto destro per tutto il programma",
@@ -4378,6 +4432,7 @@ fn area_sheets(w: Workspace) -> &'static [&'static str] {
         Workspace::Dsp => dsp::SHEETS,
         Workspace::Guide => guide::SHEETS,
         Workspace::Lines => lines::SHEETS,
+        Workspace::Fiber => fiber::SHEETS,
     }
 }
 

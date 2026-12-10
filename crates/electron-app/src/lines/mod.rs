@@ -1055,6 +1055,12 @@ impl LinesState {
                     } else {
                         "La linea finita con i livelli".into()
                     },
+                    floor: (s.app == App::Tv && self.step == 5).then(|| {
+                        (
+                            s.min_dbuv,
+                            format!("minimo alla presa {} dBµV", num(s.min_dbuv, 0)),
+                        )
+                    }),
                 };
                 let mut col = column![container(crate::export::chart(
                     sketch,
