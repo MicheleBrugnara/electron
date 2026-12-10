@@ -452,7 +452,15 @@ impl WirelessState {
                 return Task::none();
             }
             Msg::Map(mm) => {
+                let clicked = matches!(mm, MapMsg::Click(..));
                 let (task, prof) = self.map.update(mm);
+                if let (true, Some(a), Some(b)) = (clicked, self.map.a, self.map.b) {
+                    // La distanza in pianta si aggiorna subito, senza aspettare le quote:
+                    // il vecchio profilo non vale più per i punti nuovi.
+                    self.specs.distance = terrain::haversine(a.0, a.1, b.0, b.1).round().max(1.0);
+                    self.specs.profile = None;
+                    self.fill();
+                }
                 match prof {
                     Some(p) => {
                         self.specs.set_profile(p);
@@ -461,7 +469,8 @@ impl WirelessState {
                         self.profile_error = None;
                         self.fill();
                     }
-                    None => return task,
+                    None if !clicked => return task,
+                    None => {}
                 }
                 self.recompute();
                 return task;
@@ -777,9 +786,10 @@ impl WirelessState {
             col = col.push(kv("A", ll(mp.a)));
             col = col.push(kv("B", ll(mp.b)));
             col = col.push(Self::hint(
-                "Posa A e B con un clic: le quote del terreno lungo la retta si scaricano \
-                 da sole (modello Copernicus a 90 m), e la mappa mostra azimut e tilt di \
-                 ogni antenna. Servono la connessione a Internet e un po' di pazienza al \
+                "Posa A e B con un clic: la distanza in pianta si calcola subito dai due \
+                 punti (puoi sempre correggerla a mano), le quote del terreno lungo la retta \
+                 si scaricano da sole (modello Copernicus a 90 m) e la mappa mostra azimut \
+                 e tilt di ogni antenna. Servono la connessione a Internet e un po' di pazienza al \
                  primo caricamento.",
             ));
         }
@@ -2914,5 +2924,18 @@ mod tests {
         assert_eq!(s.specs.distance, 1500.0);
         let _ = s.update(Msg::Num(Field::Distance, "abc".into()));
         assert_eq!(s.specs.distance, 1500.0);
+    }
+
+    #[test]
+    fn la_mappa_imposta_la_distanza() {
+        let mut s = WirelessState::default();
+        // Marzola (cima) e Pergine: la distanza arriva al secondo clic,
+        // anche se le quote non si scaricano.
+        let _ = s.update(Msg::Map(MapMsg::Click(46.0408, 11.1689)));
+        let _ = s.update(Msg::Map(MapMsg::Click(46.0617, 11.2328)));
+        let d = s.specs.distance;
+        assert!((5000.0..5600.0).contains(&d), "distanza {d}");
+        assert_eq!(s.buf[&Field::Distance], Field::Distance.show(d));
+        assert!(s.design.is_some());
     }
 }
