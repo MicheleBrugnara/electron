@@ -479,6 +479,21 @@ pub fn list_item(active: bool) -> impl Fn(&Theme, button::Status) -> button::Sty
     }
 }
 
+/// Come [`list_item`], per una riga che non si preme.
+pub fn list_item_container(active: bool) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        let t = tokens(theme);
+        let mut s = container::Style::default();
+        if active {
+            s.background = Some(t.accent_soft.into());
+            s.border = border::rounded(RADIUS_MD)
+                .width(1)
+                .color(with_alpha(t.accent, 0.45));
+        }
+        s
+    }
+}
+
 /// Linguetta di una barra a schede: sottolineata quando è attiva.
 pub fn tab(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {

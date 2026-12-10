@@ -4,12 +4,13 @@
 
 pub mod parts;
 pub mod physics;
+pub mod site;
 
 use crate::{num, Check, Status, StepInfo};
 use parts::{fiber, Fiber, Module, CONNECTOR_DESIGN_DB, CONNECTOR_TYPICAL_DB, MODULES};
 use parts::{SPLICE_DESIGN_DB, SPLICE_TYPICAL_DB};
 
-pub const STEPS: [StepInfo; 6] = [
+pub const STEPS: [StepInfo; 8] = [
     StepInfo {
         title: "Che cosa colleghi",
         subtitle: "velocità, distanza, connessioni e giunti",
@@ -33,6 +34,16 @@ pub const STEPS: [StepInfo; 6] = [
     StepInfo {
         title: "Dispersione",
         subtitle: "quanto si allargano gli impulsi",
+        sheet: "fibra-ottica",
+    },
+    StepInfo {
+        title: "Cavo e posa",
+        subtitle: "da esterno, nel tubo, con le fibre di scorta",
+        sheet: "fibra-ottica",
+    },
+    StepInfo {
+        title: "Apparati e alimentazione",
+        subtitle: "media converter, switch PoE, alimentatore",
         sheet: "fibra-ottica",
     },
     StepInfo {
@@ -105,6 +116,8 @@ pub struct Specs {
     pub fiber: Option<&'static str>,
     /// Modulo fissato (indice nel catalogo).
     pub module: Option<usize>,
+    /// La posa e il capo remoto.
+    pub site: site::Site,
 }
 
 /// Una coppia fibra + modulo valutata.
@@ -150,6 +163,8 @@ impl Option_ {
 pub struct Design {
     pub options: Vec<Option_>,
     pub chosen: Option_,
+    pub cable: site::CablePlan,
+    pub plan: site::SitePlan,
     pub checks: Vec<Check>,
 }
 
@@ -271,9 +286,13 @@ pub fn evaluate(s: &Specs) -> Option<Design> {
             }
         }
     };
+    let cable = site::plan_cable(&s.site, chosen.fiber, chosen.module.fibers, s.distance);
+    let plan = site::plan_site(&s.site, s.rate);
     let mut d = Design {
         options,
         chosen,
+        cable,
+        plan,
         checks: Vec::new(),
     };
     d.checks = checks(s, &d);
@@ -455,6 +474,9 @@ fn checks(s: &Specs, d: &Design) -> Vec<Check> {
             ),
         );
     }
+    // ---- 5, 6 ----
+    v.extend(site::cable_checks(5, &s.site, &d.cable, s.distance));
+    v.extend(site::site_checks(6, &s.site, &d.plan, s.rate));
     v
 }
 
@@ -473,6 +495,7 @@ pub fn scenarios() -> Vec<Scenario> {
         single_fiber: false,
         fiber: None,
         module: None,
+        site: site::Site::indoor(),
     };
     let s = |name, f: fn(&mut Specs)| {
         let mut sp = base.clone();
@@ -513,6 +536,24 @@ pub fn scenarios() -> Vec<Scenario> {
             s.rate = Rate::G100;
             s.distance = 500.0;
         }),
+        s(
+            "Cancello del maso: telecamera e videocitofono, 500 m",
+            |s| {
+                s.rate = Rate::G1;
+                s.distance = 500.0;
+                s.splices = 2;
+                s.site = site::Site {
+                    laying: site::Laying::PowerConduit,
+                    conduit_mm: 52.0,
+                    other_cable_mm: 20.0,
+                    cameras: 1,
+                    ptz: 0,
+                    intercoms: 1,
+                    access_points: 0,
+                    t_min: -20.0,
+                };
+            },
+        ),
     ]
 }
 
@@ -566,6 +607,18 @@ mod tests {
         s.distance = 2000.0;
         let d = evaluate(&s).unwrap();
         assert!(d.chosen.attenuator().is_some());
+    }
+
+    #[test]
+    fn cancello_del_maso() {
+        let d = design(8);
+        assert!(d.chosen.fiber.single_mode);
+        assert_eq!(d.chosen.module.pn, "GLC-LH-SMD");
+        assert!(d.chosen.attenuator().is_none());
+        assert!(d.cable.cable.dielectric);
+        assert_eq!(d.cable.fibers, 8);
+        assert_eq!(d.plan.far.name, "D-Link DIS-100G-06P");
+        assert!(d.checks.iter().all(|c| c.status == Status::Ok));
     }
 
     #[test]

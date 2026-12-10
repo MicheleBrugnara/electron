@@ -93,3 +93,12 @@ Margine = (Tx minimo − sensibilità) − perdite
 3. Tx di un capo nell'Rx dell'altro: le fibre si incrociano.
 4. Pulisci i connettori, sempre: un granello di polvere vale più di un chilometro di fibra.
 5. Misura con un power meter (perdita totale) o un **OTDR**, il "TDR" della luce, che mostra giunti e connettori lungo il percorso.
+
+## Sul campo: cavo, posa e capo remoto
+
+- **Cavo da esterno**: tubetto con gel (*loose tube*) contro l'acqua, guaina PE, filati di vetro **antiroditore**. Il cavo **dielettrico** (senza metallo) non porta tensioni e non va messo a terra: può stare nello stesso tubo di una linea elettrica. L'armato in acciaio serve per l'interramento diretto, ma va a terra e nel tubo dell'energia non ci va.
+- **Tubo**: diametro interno almeno 1,3 volte il cerchio che racchiude i cavi; tiri da un pozzetto ogni 150 m al massimo, raggio di curvatura in posa ≥ 20 volte il diametro del cavo.
+- **Quante fibre**: almeno tre volte quelle usate (4, 8, 12...). Le scorte costano centesimi al metro, uno scavo nuovo no.
+- **Capo remoto all'aperto**: un media converter da ufficio lavora da 0 a 40 °C. Al cancello serve uno **switch industriale** (−40…75 °C) su barra DIN, in un quadretto IP66 con alimentatore a 48 V regolato a 53–54 V, interruttore differenziale e scaricatore (SPD).
+- **PoE** (IEEE 802.3af/at): dati e alimentazione nello stesso cavo di rete. Lo switch riserva la potenza della **classe** (15,4 W fino alla classe 3, 30 W la classe 4), non quella consumata.
+- Un bel vantaggio della fibra sui 500 m: **isolamento galvanico**. Niente differenze di potenziale tra le terre dei due edifici e niente sovratensioni da fulmine portate dal cavo.
