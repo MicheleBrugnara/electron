@@ -60,6 +60,8 @@ pub enum Glyph {
     Wave,
     /// Un pannello fotovoltaico inclinato con il sole: impianti industriali e FV.
     Solar,
+    /// La sezione di un coassiale: conduttore, dielettrico e schermo (linee di trasmissione).
+    Cable,
 }
 
 /// Il colore di un'icona.
@@ -617,6 +619,11 @@ pub fn draw(frame: &mut Frame, g: Glyph, k: f32, color: Color, width: f32) {
                 frame.fill(&Path::circle(p(x, y), 1.3 * k), color);
             }
             s(poly(&[(2.0, 20.5), (22.0, 20.5)], false), frame);
+        }
+        Glyph::Cable => {
+            s(Path::circle(p(12.0, 12.0), 9.0 * k), frame);
+            s(Path::circle(p(12.0, 12.0), 5.5 * k), frame);
+            frame.fill(&Path::circle(p(12.0, 12.0), 2.0 * k), color);
         }
         Glyph::Info => {
             s(Path::circle(p(12.0, 12.0), 9.0 * k), frame);

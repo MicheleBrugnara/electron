@@ -270,6 +270,11 @@ pub const SHEETS: &[Sheet] = &[
         body: include_str!("../schede/modulazioni.md"),
     },
     Sheet {
+        id: "linee-trasmissione",
+        title: "Linee di trasmissione: impedenza, perdite, riflessioni",
+        body: include_str!("../schede/linee-trasmissione.md"),
+    },
+    Sheet {
         id: "pcb",
         title: "Dalla simulazione al PCB",
         body: include_str!("../schede/pcb.md"),

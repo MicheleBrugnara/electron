@@ -7,7 +7,7 @@
 pub mod drawings;
 mod map;
 pub mod wireless;
-mod wizard;
+pub mod wizard;
 
 use iced::widget::{column, container, pick_list};
 use iced::{Element, Length};

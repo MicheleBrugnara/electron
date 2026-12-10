@@ -12,6 +12,7 @@ mod history;
 mod icons;
 mod industry;
 mod install;
+mod lines;
 mod parts;
 mod plant;
 mod plc;
@@ -105,13 +106,15 @@ pub enum Workspace {
     Industry,
     /// Le procedure guidate: dalle specifiche al sistema.
     Guide,
+    /// Le linee di trasmissione: cavi, riflessioni e procedura guidata.
+    Lines,
 }
 
 impl Workspace {
     /// Le aree raccolte sotto "Trasmissione": RF e antenne, progetto del collegamento
     /// radio.
     pub fn transmission(self) -> bool {
-        matches!(self, Workspace::Rf | Workspace::Guide)
+        matches!(self, Workspace::Rf | Workspace::Guide | Workspace::Lines)
     }
 }
 
@@ -380,6 +383,7 @@ pub enum Message {
     Power(power::Msg),
     Plant(plant::Msg),
     Industry(industry::Msg),
+    Lines(lines::Msg),
     Guide(guide::Msg),
     Install(install::Msg),
     Plc(plc::Msg),
@@ -458,6 +462,7 @@ pub struct App {
     plant: plant::PlantState,
     industry: industry::IndustryState,
     guide: guide::GuideState,
+    lines: lines::LinesState,
     install: install::InstallState,
     plc: plc::PlcState,
     dsp: dsp::DspState,
@@ -576,6 +581,7 @@ impl App {
             plant: plant::PlantState::default(),
             industry: industry::IndustryState::default(),
             guide: guide::GuideState::default(),
+            lines: lines::LinesState::default(),
             install: install::InstallState::default(),
             plc: plc::PlcState::default(),
             dsp: dsp::DspState::default(),
@@ -707,6 +713,29 @@ impl App {
         let area = std::env::var("ELECTRON_AREA").unwrap_or_default();
         // ELECTRON_AREA=progetta apre le procedure guidate; ELECTRON_PROGETTA_ESEMPIO=n
         // l'esempio, ELECTRON_PASSO=n il passo (da 0).
+        // ELECTRON_AREA=linee apre le linee di trasmissione; ELECTRON_LINEE=cavi|riflessioni|
+        // progetta lo strumento, ELECTRON_LINEE_ESEMPIO=n l'esempio, ELECTRON_PASSO=n il
+        // passo, ELECTRON_LINEE_GEOMETRIA=bifilare|microstriscia, ELECTRON_LINEE_CARICO=n.
+        if area == "linee" {
+            app.workspace = Workspace::Lines;
+            app.overlay = None;
+            let n = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok());
+            if let Ok(t) = std::env::var("ELECTRON_LINEE") {
+                app.lines.update(lines::tool(&t));
+            }
+            if let Ok(g) = std::env::var("ELECTRON_LINEE_GEOMETRIA") {
+                app.lines.update(lines::geom(&g));
+            }
+            if let Some(c) = n("ELECTRON_LINEE_CARICO") {
+                app.lines.update(lines::preset(c));
+            }
+            if let Some(e) = n("ELECTRON_LINEE_ESEMPIO") {
+                app.lines.update(lines::scenario(e));
+            }
+            if let Some(p) = n("ELECTRON_PASSO") {
+                app.lines.update(lines::step(p));
+            }
+        }
         if area == "progetta" {
             app.workspace = Workspace::Guide;
             app.overlay = None;
@@ -1335,6 +1364,7 @@ impl App {
             Workspace::Schema => None,
             Workspace::Dsp => Some(self.dsp.sheet()),
             Workspace::Guide => Some(self.guide.sheet()),
+            Workspace::Lines => Some(self.lines.sheet()),
             w => area_sheets(w).first().copied(),
         }
     }
@@ -1638,6 +1668,7 @@ impl App {
                 }
                 return task;
             }
+            Message::Lines(m) => self.lines.update(m),
             Message::Install(m) => return self.install.update(m),
             Message::Plc(m) => return self.plc.update(m),
             Message::Dsp(m) => {
@@ -2312,6 +2343,12 @@ impl App {
                 self.guide.view_center(),
                 self.guide.view_results(),
             )
+        } else if self.workspace == Workspace::Lines {
+            (
+                self.lines.view_left(),
+                self.lines.view_center(),
+                self.lines.view_results(),
+            )
         } else if self.workspace == Workspace::Industry {
             (
                 self.industry.view_left(),
@@ -2424,6 +2461,12 @@ impl App {
                     "dalle specifiche ai componenti",
                     icons::Glyph::Sparkle,
                     Workspace::Guide
+                ),
+                tab(
+                    "Linee di trasmissione",
+                    "coassiale · doppino · microstriscia",
+                    icons::Glyph::Cable,
+                    Workspace::Lines
                 ),
             ]
             .spacing(4)
@@ -2688,6 +2731,7 @@ impl App {
                     (Workspace::Plc, _) => "PLC · linguaggio a contatti e simulazione",
                     (Workspace::Industry, _) => self.industry.tool().title(),
                     (Workspace::Guide, _) => self.guide.title(),
+                    (Workspace::Lines, _) => self.lines.title(),
                     (Workspace::Dsp, _) => self.dsp.title(),
                     (Workspace::Plant, _) => match self.plant.tool() {
                         plant::PlantTool::Protections => "Impianti · protezioni e selettività",
@@ -3064,6 +3108,7 @@ impl App {
             let hint = match (power, self.power.tool()) {
                 _ if self.workspace == Workspace::Industry => Some(self.industry.tool().hint()),
                 _ if self.workspace == Workspace::Guide => Some(self.guide.hint()),
+                _ if self.workspace == Workspace::Lines => Some(self.lines.hint()),
                 _ if plc => Some(
                     "Tieni premuti i pulsanti a sinistra · clic su un contatto o una bobina per \
                      modificarlo · rotella per ingrandire, tasto destro per tutto il programma",
@@ -4328,6 +4373,7 @@ fn area_sheets(w: Workspace) -> &'static [&'static str] {
         Workspace::Industry => &["industria-fv", "impianti"],
         Workspace::Dsp => dsp::SHEETS,
         Workspace::Guide => guide::SHEETS,
+        Workspace::Lines => lines::SHEETS,
     }
 }
 

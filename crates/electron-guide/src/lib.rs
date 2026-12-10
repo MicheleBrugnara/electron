@@ -11,7 +11,9 @@
 //!
 //! - [`wireless`]: un collegamento radio, dalla frequenza e dalla distanza fino ad
 //!   antenne, LNA, PA, filtri e ricetrasmettitore presi da un catalogo di parti reali.
+//! - [`line`]: una linea di trasmissione (radio, TV, Ethernet) con cavi e connettori veri.
 
+pub mod line;
 pub mod wireless;
 
 /// L'esito di una verifica.
