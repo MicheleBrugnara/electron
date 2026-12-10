@@ -1514,6 +1514,31 @@ fn checks(d: &Design, analog: bool) -> Vec<Check> {
     }
 
     // ---- 3 Componenti ----
+    for (radio, amp) in [(c.tx_radio, c.tx_fem), (c.rx_radio, c.rx_lna)] {
+        let (r, Some(a)) = (part(radio), amp.map(part)) else {
+            continue;
+        };
+        if r.unit {
+            v.push(
+                Check::new(
+                    3,
+                    format!("{} con {} esterno", r.pn, a.pn),
+                    "amplificatore a una via",
+                    "solo cavo (ed eventuale filtro)",
+                    "architettura dell'apparato",
+                    Status::Fail,
+                )
+                .note(
+                    "È un apparato finito: trasmette e riceve a turno dallo stesso \
+                     connettore, quindi un LNA o un PA esterno bloccherebbe l'altro verso \
+                     (servirebbe un amplificatore bidirezionale con commutazione). Ha già \
+                     il suo front-end: il margine si recupera con un'antenna più \
+                     direttiva, un cavo più corto, un canale più stretto o una MCS più \
+                     bassa.",
+                ),
+            );
+        }
+    }
     for slot in Slot::ALL {
         let Some(i) = slot.get(c) else { continue };
         let p = part(i);
@@ -1750,8 +1775,21 @@ fn checks(d: &Design, analog: bool) -> Vec<Check> {
             },
         )
         .note(
-            "Recupera dB con antenne più direttive, un LNA a basso rumore vicino \
-             all'antenna, un modo più lento o più potenza (entro il limite).",
+            match (d.link_margin < 3.0)
+                .then(|| fastest_closing(s, c))
+                .flatten()
+            {
+                Some(m) => format!(
+                    "Con questi componenti chiude (≥ 3 dB) al massimo con {}, {}. Altrimenti \
+                 recupera dB con antenne più direttive o cavi più corti.",
+                    m.name,
+                    rate(m.rate)
+                ),
+                None => "Recupera dB con antenne più direttive, un LNA a basso rumore vicino \
+                     all'antenna (non sugli apparati finiti), un modo più lento o più \
+                     potenza (entro il limite)."
+                    .to_string(),
+            },
         ),
     );
     v.push(Check::new(
@@ -1919,6 +1957,35 @@ fn cost(slot: Slot, p: &Part, s: &Specs) -> f64 {
     c
 }
 
+/// Il modo più veloce dello standard con cui questa catena chiude con almeno 3 dB (anche
+/// al ritorno), se ce n'è uno.
+pub fn fastest_closing(s: &Specs, c: &Chain) -> Option<Mode> {
+    let st = s.standard();
+    if st.id == "custom" {
+        return None;
+    }
+    (0..st.modes.len())
+        .filter_map(|i| {
+            let mut t = s.clone();
+            t.mode = i;
+            let m = t.mode();
+            if m.modulation.is_analog()
+                || !part(c.rx_radio).supports(st.id, m.id)
+                || !part(c.tx_radio).supports(st.id, m.id)
+            {
+                return None;
+            }
+            let k = core(&t, c);
+            let mut margin = k.p_rx - k.sensitivity - t.fade_margin();
+            if let Some(rc) = reversed(c) {
+                let r = core(&t, &rc);
+                margin = margin.min(r.p_rx - r.sensitivity - t.fade_margin() + 3.0);
+            }
+            (margin >= 3.0).then_some(m)
+        })
+        .max_by(|a, b| a.rate.total_cmp(&b.rate))
+}
+
 /// Sceglie le parti: tra le catene possibili, la più semplice con almeno 3 dB di
 /// margine; se nessuna ci arriva, quella con il margine più alto. I posti fissati da
 /// `fixed` restano come sono.
@@ -1993,6 +2060,17 @@ pub fn propose(s: &Specs, fixed: &dyn Fn(Slot) -> Pick) -> Option<Chain> {
                                         rx_radio: *rr,
                                     };
                                     if !consistent(&c) {
+                                        continue;
+                                    }
+                                    // Su un apparato finito la ricerca non aggiunge
+                                    // amplificatori esterni (vedi `Part::unit`).
+                                    if (part(*tr).unit
+                                        && fem.is_some()
+                                        && fixed(Slot::TxFem) == Pick::Auto)
+                                        || (part(*rr).unit
+                                            && lna.is_some()
+                                            && fixed(Slot::RxLna) == Pick::Auto)
+                                    {
                                         continue;
                                     }
                                     let k = core(s, &c);
@@ -2270,5 +2348,38 @@ mod dump {
                 }
             }
         }
+    }
+
+    #[test]
+    fn niente_lna_esterno_sul_rocket() {
+        // Il caso di Michele: Rocket e RD-5G30 ai due capi, 3,3 km, 80 MHz MCS7.
+        let mut sp = scenarios()[8].specs.clone();
+        sp.distance = 3300.0;
+        sp.mode = mode_index("wifi5", "ac80mcs7");
+        let rocket = parts::find("Rocket 5AC Prism").unwrap();
+        let dish = parts::find("RD-5G30").unwrap();
+        let fixed = |slot: Slot| match slot {
+            Slot::TxRadio | Slot::RxRadio => Pick::Part(rocket),
+            Slot::TxAnt | Slot::RxAnt => Pick::Part(dish),
+            _ => Pick::Auto,
+        };
+        let c = propose(&sp, &fixed).unwrap();
+        assert_eq!(c.rx_lna, None);
+        assert_eq!(c.tx_fem, None);
+        let d = evaluate(&sp, &c);
+        // Senza LNA non chiude con 3 dB: la procedura indica la MCS più veloce che chiude.
+        if d.link_margin < 3.0 {
+            let m = fastest_closing(&sp, &c).expect("un modo che chiude");
+            assert!(m.rate < sp.mode().rate);
+            eprintln!("margine {:.1} dB, chiude con {}", d.link_margin, m.name);
+        }
+        // Un LNA messo a mano su un apparato finito è segnalato.
+        let mut c2 = c;
+        c2.rx_lna = parts::find("QPL9547");
+        let d2 = evaluate(&sp, &c2);
+        assert!(d2
+            .checks
+            .iter()
+            .any(|k| k.status == Status::Fail && k.what.contains("esterno")));
     }
 }
